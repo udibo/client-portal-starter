@@ -1,0 +1,19 @@
+# Builds this app into an image that serves it on port 8009.
+#
+# Configuration comes from the environment at run time, never from the image:
+# `.dockerignore` keeps `.env` out, so a value you forget to set fails the boot
+# instead of silently falling back to a development default.
+#
+# Apply migrations as a release step, not on boot:
+#   docker run --rm -e DATABASE_URL=… <image> deno task db:migrate
+# and, for the demonstration workspace only, `deno task db:seed` the same way.
+FROM denoland/deno:2.9.7
+
+WORKDIR /app
+COPY . .
+
+RUN deno install && deno task build:prod
+
+EXPOSE 8009
+ENV DENO_SERVE_ADDRESS=tcp:0.0.0.0:8009
+CMD ["deno", "task", "serve"]
