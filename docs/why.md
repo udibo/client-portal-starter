@@ -95,25 +95,30 @@ revocation consistency — a trade, and this template takes the read-side cost
 instead. The tenant does not yet hold the edge itself, and one request cannot
 yet name several resources.
 
-## What this app cannot do yet
+## What this app leaves to you
 
-**It does not share anything from its own screens.** That is the half of a
-client portal a customer would reach for first, and the platform supports it;
-this starter has not wired it:
+**It does not share anything.** That is the half of a client portal a customer
+would reach for first, and your tenant gives your application the surface for
+it, but this starter does not call it:
 
-- **Placing or revoking a grant** is a `POST /api/resource-grants` (or
-  `/api/resource-grants/revoke`) on your tenant's host, made by your backend
-  with a confidential application's own client credentials once an administrator
-  has assigned that application `resource_grants.write`. Your application
-  decides who may share; an end user's token is refused, so a person can never
-  grant themselves anything.
-- **Listing who already holds a grant** is a `GET /api/resource-grants` with
-  `resource_grants.read`, the read the `api-service` starter's reporting command
-  makes. `POST /api/check` answers only for the caller and takes no subject, on
-  purpose.
+- **Placing or revoking a grant** is `POST /api/resource-grants` and
+  `POST /api/resource-grants/revoke` on your tenant's own origin, called with
+  your application's own client-credentials token. A tenant owner or
+  administrator must first assign that application `resource_grants.write`, and
+  the token must carry `identity:organizations:write`. An end user's token is
+  refused `403`, so a person cannot grant themselves anything: your backend
+  decides who may share and places the grant for them.
+- **Listing who already holds a grant** is `GET /api/resource-grants` with the
+  resource as `type` and `id` query parameters, on the same terms with
+  `resource_grants.read` and `identity:organizations:read`. An end user's token
+  is refused here too, because whether that person may see the list is your
+  application's decision. This starter has no "shared with" panel.
+  `POST /api/check` answers for the caller and takes no subject, on purpose.
 
-So this app does what it can do without that backend: it asks whether the caller
-holds `documents:share` on a document or its project, and reports the answer.
-Knowing who may widen access is a real resource-level answer and worth
-rendering; acting on it is the grant write above, made by your backend after it
-decides the caller may share.
+So this app does the part it owns: it asks whether the caller holds
+`documents:share` on a document or its project, and reports the answer. Knowing
+who may widen access is a real resource-level answer and worth rendering. Acting
+on it is the `POST /api/resource-grants` call above, made by your backend once
+that answer is yes. Without an application credential, an administrator places
+the same grant in the dashboard: **Access control → Resources**, pick the type,
+enter the resource's id under **Open a resource by id**, and use **Grant role**.

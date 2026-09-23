@@ -23,36 +23,42 @@ You need a Udibo tenant. In the dashboard (`/identity/{tenantId}`):
    `{your app origin}/auth/callback` (for local development, environment
    `development` and `http://localhost:8009/auth/callback`). Create a client
    secret and keep both values.
-2. **Access → Permissions**: register `documents:read`, `documents:write` and
-   `documents:share`.
-3. **Access → Roles**: create three tenant-wide roles — `portal-viewer`
+2. **Access control → Permissions**: register `documents:read`,
+   `documents:write` and `documents:share`.
+3. **Access control → Roles**: create three tenant-wide roles — `portal-viewer`
    (`documents:read`), `portal-editor` (read + write), `portal-owner` (read +
    write + share). These are the per-resource vocabulary. Assign none of them
    tenant-wide: a tenant-wide assignment counts on every resource, which is the
-   opposite of what a portal wants. **Copy each role's id out of its page** —
-   the grant body below names a role by id, not by slug.
-4. **Access → Resources**: register the resource types `document` and `project`.
-   You never register individual documents — a grant against `{ type, id }`
-   creates the record on first use, and the `id` is whatever your own system
-   calls it.
+   opposite of what a portal wants. To place grants through the API, **copy each
+   role's id out of its page** — the grant body below names a role by id, not by
+   slug.
+4. **Access control → Resources**: register the resource types `document` and
+   `project`. You never register individual documents — a grant against
+   `{ type, id }` creates the record on first use, and the `id` is whatever your
+   own system calls it.
 
-Those four are dashboard screens. **Placing the grants is your application's
-job.** A confidential application of yours places each grant with its own client
-credentials, once a tenant owner or administrator has assigned it
-`resource_grants.write` — the resource-grant section of the
-[permissions guide](https://www.udibo.com/docs/identity/permissions) shows how.
-It calls your tenant's own host; an end user's token is refused, so a person can
-never grant themselves anything, and your application decides who may share:
+Then place the grants. In the dashboard, open **Access control → Resources**,
+pick the type, enter the resource's id under **Open a resource by id**, and use
+**Grant role**: it takes a user by email, username or id, or an organization by
+slug or id, plus which of its members hold the grant.
+
+Your application can place the same grants itself. On your tenant's own origin,
+`POST /api/resource-grants` accepts the client-credentials token of one of your
+applications, once a tenant owner or administrator has assigned that application
+`resource_grants.write` and the token carries `identity:organizations:write`. An
+end user's token is refused. The
+[permissions guide](https://www.udibo.com/docs/identity/permissions) covers
+assigning that permission. This template places no grants itself; the body is:
 
 ```
-POST /api/resource-grants
+POST https://<your-tenant-id>.udibo.com/api/resource-grants
 { "subject": { "type": "user", "id": "<user uuid>" },
   "roleId": "<the portal-editor role's uuid>",
   "resource": { "type": "document", "id": "apollo-brief" } }
 ```
 
-Both ids are uuids the dashboard shows you; a slug is refused. Place three to
-see the whole template:
+In the API body both ids are uuids the dashboard shows you; a slug is refused.
+Place three to see the whole template:
 
 - `portal-editor` for a person on `document` / `apollo-brief`.
 - `portal-owner` for your own account on `project` / `apollo` — the grant the
