@@ -2,10 +2,10 @@
 
 A small, cloneable **client portal** on
 [Juniper](https://github.com/udibo/juniper) (SSR React on Deno), signed in
-against a **Udibo tenant** through its real protocol surface. A business shares
-projects and documents with people outside it; each document carries its own
-roles. It is a starting point, not a product: one feature, its own Postgres, and
-a `data/` directory of example rows you replace with yours.
+against a **Udibo Identity tenant** through its real protocol surface. A
+business shares projects and documents with people outside it; each document
+carries its own roles. It is a starting point, not a product: one feature, its
+own Postgres, and a `data/` directory of example rows you replace with yours.
 
 Its subject is **resource-level authorization** — the answer no credential can
 carry. A token tells you what somebody may do across your tenant, or inside one
@@ -16,7 +16,7 @@ how.
 
 ## Run it against your tenant
 
-You need a Udibo tenant. In the dashboard (`/identity/{tenantId}`):
+You need a Udibo Identity tenant. In the dashboard (`/identity/{tenantId}`):
 
 1. **Developers → Applications → Create application**: type first-party,
    confidential, grants `authorization_code` + `refresh_token`, redirect URI
