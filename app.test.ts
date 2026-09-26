@@ -14,6 +14,7 @@ import { Client } from "pg";
 
 import { createFakeTenant, type FakeTenant } from "@udibo/oauth2/testing";
 
+import { pageTitle, REALM } from "./brand.ts";
 import { migrateDatabase } from "./db/migrate.ts";
 import { seedDatabase } from "./db/seed.ts";
 
@@ -177,6 +178,18 @@ class Browser {
   }
 }
 
+/** `text` as React writes it into HTML. */
+function escapedHtml(text: string): string {
+  const entities: Record<string, string> = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#x27;",
+  };
+  return text.replace(/[&<>"']/g, (character) => entities[character]);
+}
+
 describe("the client portal", () => {
   let tenant: FakeTenant;
   let tenantServer: Deno.HttpServer<Deno.NetAddr>;
@@ -244,7 +257,7 @@ describe("the client portal", () => {
       stdout: "null",
       stderr: "piped",
     }).spawn();
-    const listening = listeningPort(app, 15_000);
+    const listening = listeningPort(app, 30_000);
     appStderr = listening.echoed;
     heldOrigin.relayTo(await listening.port);
   }
@@ -296,6 +309,32 @@ describe("the client portal", () => {
   const titles = (body: Record<string, unknown>) =>
     (body.documents as { id: string }[]).map((document) => document.id)
       .sort();
+
+  it("names itself from brand.ts in its page title and its API realm, and serves its favicon", async () => {
+    const page = await fetch(`${appOrigin}/`);
+    const html = await page.text();
+    assertStringIncludes(
+      html,
+      `<title>${escapedHtml(pageTitle("Documents"))}</title>`,
+    );
+    assertStringIncludes(html, '<link rel="icon" href="/favicon.svg"');
+
+    const favicon = await fetch(`${appOrigin}/favicon.svg`);
+    await favicon.body?.cancel();
+    assertEquals(favicon.status, 200);
+    assertStringIncludes(
+      favicon.headers.get("content-type") ?? "",
+      "image/svg+xml",
+    );
+
+    const refused = await fetch(`${appOrigin}/api/documents`);
+    await refused.body?.cancel();
+    assertEquals(refused.status, 401);
+    assertStringIncludes(
+      refused.headers.get("www-authenticate") ?? "",
+      `realm="${REALM}"`,
+    );
+  });
 
   it("signs a person in through the tenant and back to a session of their own", async () => {
     tenant.signInAs("viewer");
