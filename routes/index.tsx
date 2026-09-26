@@ -11,6 +11,7 @@
 import { useEffect, useState } from "react";
 import { useOAuth2 } from "@udibo/oauth2/react";
 
+import { pageTitle } from "@/brand.ts";
 import {
   Alert,
   Button,
@@ -18,6 +19,7 @@ import {
   Code,
   Input,
   Label,
+  useNotice,
 } from "@/components/ui.tsx";
 
 interface DocumentRow {
@@ -218,7 +220,7 @@ export default function Portal() {
   const { isAuthenticated, isLoading, user, login, logout } = useOAuth2();
   const [listing, setListing] = useState<ListingBody | null>(null);
   const [open, setOpen] = useState<DocumentBody | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useNotice();
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -228,15 +230,21 @@ export default function Portal() {
   }, [isAuthenticated]);
 
   if (isLoading) {
-    return <p className="text-sm text-ink-muted">Loading…</p>;
+    return (
+      <>
+        <title>{pageTitle("Documents")}</title>
+        <p className="text-sm text-ink-muted">Loading…</p>
+      </>
+    );
   }
 
   if (!isAuthenticated) {
     return (
       <>
+        <title>{pageTitle("Documents")}</title>
         <p className="text-sm text-ink-muted">You are not signed in.</p>
         <Button type="button" onClick={() => login()}>
-          Sign in with your Udibo Identity tenant
+          Sign in
         </Button>
       </>
     );
@@ -276,6 +284,7 @@ export default function Portal() {
 
   return (
     <>
+      <title>{pageTitle("Documents")}</title>
       <div className="flex justify-end">
         <Button
           type="button"
