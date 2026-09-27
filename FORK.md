@@ -2,9 +2,8 @@
 
 ## Get a copy
 
-Choose **Use this template** on
-[udibo/client-portal-starter](https://github.com/udibo/client-portal-starter) to
-start a repository of your own, or clone it:
+This repository is private during beta. If you have access, clone it to start
+your project:
 
 ```bash
 git clone https://github.com/udibo/client-portal-starter.git my-app
@@ -31,7 +30,8 @@ releases the day they ship; the second gives the build the local `node_modules`
 its Tailwind toolchain loads a native addon from. This repository's CI runs the
 same install, check, build and `deno task test` on every change.
 
-Then follow the [README](README.md) to point it at your tenant.
+Try `deno task demo`, then follow the [README](README.md) to connect your
+tenant.
 
 ## Rename
 
@@ -53,6 +53,13 @@ Then follow the [README](README.md) to point it at your tenant.
   **id you chose**, because that id is what a grant names, and a document
   belongs to a **project**, because that edge exists only in your database.
 - **`routes/index.tsx`.** Replace the portal page with yours.
+
+## Delete after connecting your tenant
+
+Delete `demo.ts` and `demo.test.ts`, the `demo` task and permission set in
+`deno.json`, and `demo.test.ts` from the test command. They provide only the
+local demonstration. Keep the app's authorization checks and `app.test.ts`.
+Delete `db/seed.ts` and its task when you have real workspace data.
 
 ## Keep
 
@@ -78,6 +85,8 @@ against both it and the real identity service, so the two answer alike.
 ## What is where
 
 ```text
+demo.ts              # local personas and isolated demo database; delete after connecting
+demo.test.ts         # demo sign-in, refusals and reset isolation; delete with demo.ts
 config.ts            # the five environment values, read once at startup
 oauth2/
   server.ts          # server-only: discovery client + BFF + introspection resource server
