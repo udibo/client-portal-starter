@@ -41,7 +41,7 @@
       "dependencies": [
         "build"
       ],
-      "command": "deno run -P=demo --env-file --env-file=.env.local ./demo.ts"
+      "command": "DENO_SERVE_ADDRESS=tcp:127.0.0.1:0 deno run -P=demo --env-file --env-file=.env.local ./demo.ts"
     }
   },
   "imports": {

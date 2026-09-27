@@ -52,6 +52,13 @@ async function stop(child: Deno.ChildProcess): Promise<void> {
     child.kill();
   } catch (error) {
     if (
+      Deno.build.os === "windows" &&
+      error instanceof Deno.errors.PermissionDenied
+    ) {
+      await deadline(child.status, 1000);
+      return;
+    }
+    if (
       !(error instanceof TypeError || error instanceof Deno.errors.NotFound)
     ) {
       throw error;
@@ -65,12 +72,23 @@ async function withDemo(
   args: string[],
   run: (origin: string, printed: string) => Promise<void>,
 ): Promise<void> {
+  using occupied = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const config = JSON.parse(
+    Deno.readTextFileSync(new URL("./deno.json", import.meta.url)),
+  );
+  const command = /^(?:DENO_SERVE_ADDRESS=(\S+) )?deno (.+)$/.exec(
+    config.tasks.demo.command,
+  );
+  assert(
+    command,
+    "The demo task must be a Deno command with an optional listener override.",
+  );
   const child = new Deno.Command(Deno.execPath(), {
-    args: ["run", "-P=demo", "demo.ts", ...args],
+    args: [...command[2].split(/\s+/), ...args],
     cwd: import.meta.dirname,
     env: {
       DATABASE_URL: databaseUrl,
-      DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
+      DENO_SERVE_ADDRESS: command[1] ?? `tcp:127.0.0.1:${occupied.addr.port}`,
       OTEL_DENO: "false",
     },
     stdout: "piped",

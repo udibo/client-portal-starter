@@ -58,8 +58,9 @@ tenant.
 
 Delete `demo.ts` and `demo.test.ts`, the `demo` task and permission set in
 `deno.json`, and `demo.test.ts` from the test command. They provide only the
-local demonstration. Keep the app's authorization checks and `app.test.ts`.
-Delete `db/seed.ts` and its task when you have real workspace data.
+local demonstration. Keep the app's authorization checks and `app.test.ts`. Keep
+`db/seed.ts` while `app.test.ts` uses its fixtures. Replace those fixtures and
+adapt the tests before deleting the seed file and its task.
 
 ## Keep
 
