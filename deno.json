@@ -30,11 +30,18 @@
     },
     "test": {
       "description": "Runs this portal's own tests against a fake tenant. Needs a Postgres at DATABASE_URL, which the tests create a throwaway database on: docker compose up -d. DENO_SERVE_ADDRESS is set so .env's development listener cannot pin the fake tenant to the port the dev server uses.",
-      "command": "DENO_SERVE_ADDRESS=tcp:127.0.0.1:0 deno test -P=test --env-file app.test.ts brand.test.ts components/ui.test.tsx"
+      "command": "DENO_SERVE_ADDRESS=tcp:127.0.0.1:0 deno test -P=test --env-file app.test.ts demo.test.ts brand.test.ts components/ui.test.tsx"
     },
     "check": {
       "description": "Checks the code for errors, formatting, and runs the linter.",
       "command": "deno check && deno lint && deno fmt --check"
+    },
+    "demo": {
+      "description": "Runs the local demo without an account. Choose ada, carol, dan or eve; --reset recreates only the demo database.",
+      "dependencies": [
+        "build"
+      ],
+      "command": "DENO_SERVE_ADDRESS=tcp:127.0.0.1:0 deno run -P=demo --env-file --env-file=.env.local ./demo.ts"
     }
   },
   "imports": {
@@ -97,6 +104,11 @@
       "read": true,
       "net": true,
       "run": true
+    },
+    "demo": {
+      "env": true,
+      "read": true,
+      "net": true
     }
   },
   "compilerOptions": {

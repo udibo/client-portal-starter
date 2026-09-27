@@ -1,18 +1,43 @@
 # client-portal
 
-A small, cloneable **client portal** on
-[Juniper](https://github.com/udibo/juniper) (SSR React on Deno), signed in
-against a **Udibo Identity tenant** through its real protocol surface. A
-business shares projects and documents with people outside it; each document
-carries its own roles. It is a starting point, not a product: one feature, its
-own Postgres, and a `data/` directory of example rows you replace with yours.
+A client portal for sharing project documents with your customers. It includes
+sign-in, a Postgres workspace, and separate read and edit access for each
+document. Built with [Juniper](https://github.com/udibo/juniper) on Deno.
 
-Its subject is **resource-level authorization** — the answer no credential can
-carry. A token tells you what somebody may do across your tenant, or inside one
-organization. It cannot tell you whether this person may read _this document_,
-because a grant on a single document is not something a token was minted about.
-So this app asks; [`docs/why.md`](docs/why.md#what-the-app-actually-does) is
-how.
+## Try it locally
+
+You need Deno and Docker. No hosted account or client credentials are needed:
+
+```bash
+deno install
+docker compose up -d
+deno task demo
+```
+
+Open the printed URL and choose **Sign in**. The default person is Ada. Stop the
+demo and restart with another name to see how access changes:
+
+```bash
+deno task demo carol
+```
+
+| Person  | What you can try                                                                                              |
+| ------- | ------------------------------------------------------------------------------------------------------------- |
+| `ada`   | Agency staff: read and revise all three documents.                                                            |
+| `carol` | Acme client: read Apollo's two documents through her organization; Borealis is hidden and editing is refused. |
+| `dan`   | Direct recipient: read only the Apollo creative brief; its sibling and Borealis are hidden.                   |
+| `eve`   | No shares: an empty workspace, with no document accessible by guessing its address.                           |
+
+Revisions persist across restarts. `deno task demo --reset` recreates and seeds
+only the `<DATABASE_URL database>_demo` database; the configured database is
+untouched. Identity changes reset with the local stand-in tenant. Both listeners
+bind only to loopback on available ports. To use another local Postgres, set
+`DATABASE_URL` in an untracked `.env.local`.
+
+The demo supports the sign-in and access checks this portal uses. Hosted account
+pages and email are unavailable locally. The app reports sharing permission but
+does not yet change who can access a document. Once you connect your own tenant,
+delete the demo files using [FORK.md](FORK.md).
 
 ## Run it against your tenant
 

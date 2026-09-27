@@ -6,12 +6,13 @@
  * @module
  */
 
+import { getEnv } from "@udibo/juniper/utils/env";
+
 function requiredEnv(name: string): string {
-  const value = Deno.env.get(name);
+  const value = getEnv(name);
   if (!value) {
     throw new Error(
-      `${name} is not set. See the README: point this app at your Udibo ` +
-        `tenant before starting it.`,
+      `${name} is not set. Run deno task demo, or connect your Udibo Identity tenant as described in the README.`,
     );
   }
   return value;
