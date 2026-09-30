@@ -30,8 +30,43 @@ releases the day they ship; the second gives the build the local `node_modules`
 its Tailwind toolchain loads a native addon from. This repository's CI runs the
 same install, check, build and `deno task test` on every change.
 
-Try `deno task demo`, then follow the [README](README.md) to connect your
+Then follow the [README](README.md) to try the local demo and connect your own
 tenant.
+
+## Make it look like yours
+
+- **`brand.ts`** owns the product name, tagline, support address and page-title
+  helper. The API realm is derived from the name and remains safe for headers.
+- **`components/logo.tsx`** is the inline mark; it follows the surrounding text
+  color through `currentColor`.
+- **`public/favicon.svg`** is the browser-tab icon.
+- **The `@theme` block in `main.css`** owns the palette and font stacks. Keep
+  the system-dark and explicit `.dark` overrides in sync when changing colors.
+  `components/ui.test.tsx` checks contrast in both themes.
+
+The theme follows the visitor's OS setting. To pin light or dark, export
+`htmlProps = { className: "light" }` or `htmlProps = { className: "dark" }` from
+`routes/main.tsx`.
+
+## First edit
+
+In your standalone copy, change `APP_NAME` and `TAGLINE` in `brand.ts`, replace
+both marks, and change the accent in `main.css` in all three palette blocks. Add
+`routes/projects/help.tsx` for your clients' help page, using `pageTitle` and
+`PageHeader` so it has a product title and one heading. The `/projects`
+navigation guard covers it; keep anything a client must be granted to see behind
+an authorized `/api` route.
+
+Run `deno task check`, `deno task build`, and `deno task test`. Open the
+landing, Projects, a project, a document and its editor at desktop and mobile
+sizes in both themes. Check the browser titles, tab icon, support link, keyboard
+focus, and a document you were not granted. A signed-out request to
+`/projects/help` should redirect to sign-in with that page as its return
+destination.
+
+After connecting your tenant, remove the demo-only files listed below and run
+the same checks, build and tests again. Keep the fake-tenant tests: they verify
+your application independently of the optional demo launcher.
 
 ## Rename
 
@@ -52,7 +87,12 @@ tenant.
   yours with `deno task db:generate initial`. Keep two shapes: a document has an
   **id you chose**, because that id is what a grant names, and a document
   belongs to a **project**, because that edge exists only in your database.
-- **`routes/index.tsx`.** Replace the portal page with yours.
+- **`routes/index.tsx`, `routes/projects/` and `routes/documents/`.** The first
+  is the public landing; the other two are the signed-in product pages — project
+  cards, a project's documents, a document and its editor. Replace them with
+  your screens. Keep the `main.ts` in each app directory: it sends a visitor
+  with no session cookie to sign-in and back, and `/api` still authorizes every
+  request on its own.
 
 ## Delete after connecting your tenant
 
@@ -70,14 +110,27 @@ adapt the tests before deleting the seed file and its task.
   claim, and a fork should not start.
 - **`config.ts`.** A missing value fails the boot.
 
+## Production configuration
+
+Put development secrets in `.env.local`; keep `.env` limited to non-secret local
+defaults. Production uses environment variables and `deno task serve:prod`.
+Preserve `/healthz`, the container's unprivileged user and its health check.
+`production.test.ts` runs the production task with a failing test loader and an
+unknown page, and verifies that private error details and server file paths do
+not reach the response.
+
 ## Tests
 
 Keep `app.test.ts`: `deno task test` runs this starter's own tests, and they
 come with the fork. They start the app against a fake tenant from
 `@udibo/oauth2/testing`, on a throwaway database created on `DATABASE_URL`'s
-server, and cover sign-in and every level a document grant can sit on. They need
-a running Postgres — `docker compose up -d` — and nothing else. Grow them with
-your routes.
+server, and cover sign-in, the landing and its navigation guard, and every level
+a document grant can sit on. They need a running Postgres —
+`docker compose up -d` — and nothing else. `components/pages.test.tsx` tests
+loading, failures, retries, empty and not-found states, the editor's draft
+handling, duplicate submissions and keyboard focus. Its API transport is scoped
+to each React tree through `ApiContext`; it never replaces global fetch. Grow
+these tests with your routes.
 
 The fake answers what an app asks a tenant for — sign-in, introspection,
 UserInfo, memberships and `/api/check` — and Udibo runs one contract suite
@@ -89,6 +142,9 @@ against both it and the real identity service, so the two answer alike.
 demo.ts              # local personas and isolated demo database; delete after connecting
 demo.test.ts         # demo sign-in, refusals and reset isolation; delete with demo.ts
 config.ts            # the five environment values, read once at startup
+brand.ts             # the product's name, tagline and support address
+api-client.ts        # how pages call /api: cookie, CSRF header, refusal codes to sentences
+auth-navigation.ts   # is the session cookie present? navigation only, never authorization
 oauth2/
   server.ts          # server-only: discovery client + BFF + introspection resource server
   browser-client.ts  # browser-safe: the BffClient for the React provider
@@ -102,15 +158,34 @@ db/
   migrations/        # generated by `deno task db:generate <name>`
 data/
   workspace.ts       # this app's projects and documents, on Postgres
+components/
+  ui.tsx             # the shared kit: fields, buttons, dialogs, menus, live region
+  app-shell.tsx      # the signed-in header, navigation and account menu
+  app-context.tsx    # what the root loader tells every page: cookie present, account URL, development
+  api-context.ts     # the /api transport for a React tree; tests swap it, pages never fetch directly
+  use-resource.ts    # loads one /api resource with loading, error and retry
+  resource-state.tsx # the skeleton and the error-with-Retry for a resource
+  load-error.tsx     # an error message with Retry, or Sign in when the session ended
+  document-list.tsx  # a project's documents with their access labels
+  documents.ts       # the /api response shapes the pages read
+  not-found.tsx      # a page-level not-found state with the way back
+  sign-in-link.tsx   # Sign in, returning to the current page
+  pages.test.tsx     # the product pages' states, drafts and focus
 routes/
   main.tsx           # root layout — <OAuth2Provider> wraps the app
-  index.tsx          # the portal page
-  main.ts            # request logging with query values redacted
+  main.ts            # request logging; the loader says whether a cookie is present
+  index.tsx          # the public landing              -> /
+  index.ts           # a visitor with a cookie goes to /projects
+  [...].tsx          # Page not found
+  healthz.ts         # the container health check: ok, with no tenant or database call -> /healthz
+  projects/          # project cards and a project's documents   -> /projects/*
+  documents/         # a document and its editor                  -> /documents/*
   auth/main.ts       # the BFF's browser endpoints        -> /auth/*
   api/main.ts        # this app's protected API            -> /api/*
 main.ts, main.tsx    # auto-generated by `deno task build`
 compose.yaml         # a local Postgres                  -> docker compose up -d
 Dockerfile           # the production image              -> docker build
+production.test.ts   # the production task hides server error details
 drizzle.config.ts    # where db:generate reads the schema and writes migrations
 ```
 

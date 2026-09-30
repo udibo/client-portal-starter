@@ -8,6 +8,8 @@ import { client } from "./main.tsx";
 export const server = createServer(import.meta.url, client, {
   path: "/",
   main: await import("./routes/main.ts"),
+  index: await import("./routes/index.ts"),
+  catchall: await import("./routes/[...].ts"),
   children: [
     {
       path: "api",
@@ -16,6 +18,23 @@ export const server = createServer(import.meta.url, client, {
     {
       path: "auth",
       main: await import("./routes/auth/main.ts"),
+    },
+    {
+      path: "documents",
+      main: await import("./routes/documents/main.ts"),
+      children: [
+        {
+          path: ":documentId",
+        },
+      ],
+    },
+    {
+      path: "healthz",
+      main: await import("./routes/healthz.ts"),
+    },
+    {
+      path: "projects",
+      main: await import("./routes/projects/main.ts"),
     },
   ],
 });

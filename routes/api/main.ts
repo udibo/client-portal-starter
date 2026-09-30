@@ -225,6 +225,7 @@ app.get("/documents/:documentId", async (c) => {
       id: document.id,
       title: document.title,
       body: document.body,
+      updatedAt: document.updatedAt,
       projectId: document.projectId,
       projectName: (await projectNames()).get(document.projectId) ?? null,
     },

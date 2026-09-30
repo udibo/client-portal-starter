@@ -95,6 +95,42 @@ revocation consistency — a trade, and this template takes the read-side cost
 instead. The tenant does not yet hold the edge itself, and one request cannot
 yet name several resources.
 
+## Product pages
+
+The public landing renders its heading and sign-in link on the server. A cookie
+redirects `/` into `/projects`; `/projects` and `/documents` send visitors
+without one to sign-in and preserve their destination. Cookie presence helps
+navigation only. API routes continue to authenticate and authorize every
+request, so a page reached with a stale cookie shows a sign-in link once its
+first request answers 401. The session cookie is `SameSite=Lax` rather than the
+BFF's default `Strict`: a `Strict` cookie is withheld on the cross-site redirect
+chain back from the tenant, which these guards read before the page renders, so
+sign-in would loop back to itself. `Lax` still keeps the cookie off a cross-site
+POST, and the `x-csrf` header the BFF requires on every credentialed request is
+the layer behind it. What `Lax` does let through is a top-level `GET`, and Sign
+out is one (`components/app-shell.tsx`): another site can link a signed-in
+person to `/auth/logout` and end their session. That is forced sign-out, not
+access, and it is the trade this app makes knowingly.
+
+Signed-in pages load after hydration. Projects groups `GET /api/documents` by
+project in the browser, so no API changes for it; a project with nothing
+readable in it, and a document the caller cannot read, both render the not-found
+page, because the API answers the two the same way. Access is labelled in
+product words — "Can edit", "View only", "Shared with you through Apollo
+rebrand" — and no page explains how it was authorized. Loading, empty, error and
+retry states sit alongside the content they affect. The editor is mounted per
+document and starts from that document's body, so a draft typed into one never
+carries into another; it keeps what was typed when a save fails, sends one
+request however many times Save is activated, and moves focus to the field when
+the body is empty. Opening a document moves focus to its title, and a saved
+revision is announced through the page's live region.
+
+A refused write is explained from the stable `error` code the API answers with,
+never from its `detail`, which is written for the person reading the logs. Every
+response field the suite asserts stays as it was: `decidedBy`, `questionsAsked`
+and `levelsAsked` on the listing, and `updatedAt` on a document, which the page
+renders as when it was last revised.
+
 ## What this app leaves to you
 
 **It does not share anything.** That is the half of a client portal a customer

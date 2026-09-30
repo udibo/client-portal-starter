@@ -6,5 +6,44 @@ import { Client } from "@udibo/juniper/client";
 export const client = new Client({
   path: "/",
   main: await import("./routes/main.tsx"),
+  server: {
+    loader: true,
+  },
   index: () => import("./routes/index.tsx"),
+  serverIndex: {
+    loader: true,
+  },
+  catchall: () => import("./routes/[...].tsx"),
+  serverCatchall: {
+    loader: true,
+  },
+  children: [
+    {
+      path: "documents",
+      main: () => import("./routes/documents/main.tsx"),
+      children: [
+        {
+          path: ":documentId",
+          index: () => import("./routes/documents/[documentId]/index.tsx"),
+          children: [
+            {
+              path: "edit",
+              main: () => import("./routes/documents/[documentId]/edit.tsx"),
+            },
+          ],
+        },
+      ],
+    },
+    {
+      path: "projects",
+      main: () => import("./routes/projects/main.tsx"),
+      index: () => import("./routes/projects/index.tsx"),
+      children: [
+        {
+          path: ":projectId",
+          main: () => import("./routes/projects/[projectId].tsx"),
+        },
+      ],
+    },
+  ],
 });

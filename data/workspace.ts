@@ -25,6 +25,7 @@ export interface Document {
   projectId: string;
   title: string;
   body: string;
+  updatedAt: string;
 }
 
 function toDocument(row: typeof documentsTable.$inferSelect): Document {
@@ -33,6 +34,7 @@ function toDocument(row: typeof documentsTable.$inferSelect): Document {
     projectId: row.projectId,
     title: row.title,
     body: row.body,
+    updatedAt: row.updatedAt.toISOString(),
   };
 }
 
