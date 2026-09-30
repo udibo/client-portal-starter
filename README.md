@@ -35,9 +35,10 @@ bind only to loopback on available ports. To use another local Postgres, set
 `DATABASE_URL` in an untracked `.env.local`.
 
 The demo supports the sign-in and access checks this portal uses. Hosted account
-pages and email are unavailable locally. The app reports sharing permission but
-does not yet change who can access a document. Once you connect your own tenant,
-delete the demo files using [FORK.md](FORK.md).
+pages and email are unavailable locally. The portal shows each person what was
+shared with them and whether they may edit it; who can see a document is decided
+on your tenant, not in the app. Once you connect your own tenant, delete the
+demo files using [FORK.md](FORK.md).
 
 ## Run it against your tenant
 
@@ -114,13 +115,23 @@ docker compose up -d
 deno task db:migrate && deno task db:seed
 ```
 
-And start the app:
+Create an untracked `.env.local` file with your tenant configuration:
+
+```dotenv
+UDIBO_ISSUER=https://<your-tenant-id>.udibo.com
+UDIBO_CLIENT_ID=<application id>
+UDIBO_CLIENT_SECRET=<client secret>
+```
+
+Keep secrets in `.env.local`; `.env` contains only local development defaults.
+The development, migration and seed tasks load both files, with `.env.local`
+taking precedence. Environment variables you already exported take precedence
+over both files. `.env.local` is excluded from Git and the container image.
+
+Then start the app at `http://localhost:8009`:
 
 ```bash
-UDIBO_ISSUER=https://<your-tenant-id>.udibo.com \
-UDIBO_CLIENT_ID=<application id> \
-UDIBO_CLIENT_SECRET=<client secret> \
-deno task dev    # http://localhost:8009
+deno task dev
 ```
 
 `APP_ORIGIN` and `DATABASE_URL` are set in `.env` for local development.
@@ -129,12 +140,41 @@ deno task dev    # http://localhost:8009
 never anything of your tenant's. All five values are read at startup, so a
 missing one fails the boot rather than the first request that needed it.
 
-Sign in and the portal shows exactly the documents you were granted something
-on, which level the answer came from, and whether you may revise or widen each
-one. Grant somebody `portal-viewer` on one document of a two-document project
-and watch the sibling stay invisible. "Answered at the document level" is not
-proof that a document grant exists — a tenant-wide role unions into the same
-answer, which is why step 3 says to assign none of these tenant-wide.
+Sign in and Projects shows one card per project you were granted something on.
+Each project lists its documents with an access label, "Can edit" or "View
+only"; a document page says whether it was shared with you directly or through
+its project, and offers Edit only when you may revise it. Grant somebody
+`portal-viewer` on one document of a two-document project and watch the sibling
+stay invisible. The API behind these pages also reports whether the caller may
+widen access (`canShare`) and which level answered; "answered at the document
+level" is not proof that a document grant exists — a tenant-wide role unions
+into the same answer, which is why step 3 says to assign none of these
+tenant-wide. [docs/why.md](docs/why.md) explains the model.
+
+### One organization per client
+
+Make one organization on your tenant for each client company, and grant it the
+project. Every accepted member of that organization then reads the project, and
+a person who joins the client later needs no grant of their own: invite them to
+the organization and they see what it sees. A grant to a person is for the
+exception — an outside reviewer, an accountant who needs one invoice — and it
+stays with that person when they change employers. The demo shows both: `carol`
+reads Apollo because Acme holds the project, and `dan` reads one document
+because he holds it himself.
+
+Inviting someone to an organization happens on your tenant, not in this app: in
+the dashboard, or through the organization API with your application's own
+credential. This app never writes a grant or a membership.
+
+### Your team vs your clients
+
+Your own staff hold a tenant-wide role such as `portal-editor`, which counts on
+every document; that is what `ada` shows in the demo. A client's organization
+holds grants on the projects it is engaged on and nothing else. Keep the two
+apart: put none of your staff in a client's organization, and assign no
+tenant-wide role to a client. The app treats both the same way — it asks the
+tenant about the document and its project and shows what comes back — so the
+difference lives entirely in what you granted where.
 
 ## Deploy it
 
@@ -165,6 +205,7 @@ docker run --rm -e DATABASE_URL=<postgres url> client-portal deno task db:seed
 
 ```bash
 docker run -p 8009:8009 \
+  -e APP_ENV=production \
   -e APP_ORIGIN=https://app.example.com \
   -e UDIBO_ISSUER=https://<your-tenant-id>.udibo.com \
   -e UDIBO_CLIENT_ID=<application id> \
@@ -173,14 +214,18 @@ docker run -p 8009:8009 \
   client-portal
 ```
 
-`.dockerignore` keeps `.env` out of the image, so a value you forget to set
-fails the boot rather than falling back to the development default in `.env`.
+The image runs as the unprivileged `deno` user. Its health check calls
+`/healthz`, which returns `ok` without contacting your tenant or database.
+`serve:prod` sets production mode and loads no env files; `.dockerignore` keeps
+both `.env` and `.env.local` out of the image. Missing required values fail at
+startup, and unexpected server error details stay out of browser responses.
 
 ### With Deno Deploy
 
-1. Create an app in your Deno Deploy organization and set the values above in
-   its environment. `DATABASE_URL` must be a Postgres that Deno Deploy can
-   reach.
+1. Create an app in your Deno Deploy organization and set the six values above
+   in its environment. `DATABASE_URL` must be a Postgres that Deno Deploy can
+   reach. Set `APP_ENV=production` explicitly; use `deno task serve:prod` as the
+   runtime command.
 2. Build for production:
 
    ```bash
@@ -205,7 +250,8 @@ fails the boot rather than falling back to the development default in `.env`.
 ## Next
 
 - [`docs/why.md`](docs/why.md) — why it is built this way: why nothing reads the
-  `permissions` claim, why inheritance is yours. Read it before you change the
-  parts it covers; delete it whenever you like.
+  `permissions` claim, why inheritance is yours, and how the product pages
+  relate to the API. Read it before you change the parts it covers; delete it
+  whenever you like.
 - [`FORK.md`](FORK.md) — making it yours: what to rename, what to delete, and
   what to keep.

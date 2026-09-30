@@ -111,5 +111,5 @@ export const bff: HonoBff = new HonoBff({
       organizationSlug: token.user.organizationSlug,
     };
   },
-  cookie: { secure: APP_ORIGIN.startsWith("https:") },
+  cookie: { secure: APP_ORIGIN.startsWith("https:"), sameSite: "Lax" },
 });

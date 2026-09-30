@@ -143,6 +143,8 @@ async function onDatabaseServer(sql: string): Promise<void> {
 /** A cookie jar that follows redirects itself, so each hop's cookies land. */
 class Browser {
   #cookies = new Map<string, string>();
+  /** Every Set-Cookie header received, prefixed with the origin that sent it. */
+  readonly setCookies: string[] = [];
 
   async fetch(url: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
@@ -160,6 +162,7 @@ class Browser {
       redirect: "manual",
     });
     for (const cookie of response.headers.getSetCookie()) {
+      this.setCookies.push(`${new URL(url).origin} ${cookie}`);
       const [pair] = cookie.split(";");
       const at = pair.indexOf("=");
       this.#cookies.set(pair.slice(0, at), pair.slice(at + 1));
@@ -310,12 +313,20 @@ describe("the client portal", () => {
     (body.documents as { id: string }[]).map((document) => document.id)
       .sort();
 
+  it("serves health checks without authentication even with an unrelated Host", async () => {
+    const response = await fetch(`${appOrigin}/healthz`, {
+      headers: { host: "health.example" },
+    });
+    assertEquals(response.status, 200);
+    assertEquals(await response.text(), "ok");
+  });
+
   it("names itself from brand.ts in its page title and its API realm, and serves its favicon", async () => {
     const page = await fetch(`${appOrigin}/`);
     const html = await page.text();
     assertStringIncludes(
       html,
-      `<title>${escapedHtml(pageTitle("Documents"))}</title>`,
+      `<title>${escapedHtml(pageTitle())}</title>`,
     );
     assertStringIncludes(html, '<link rel="icon" href="/favicon.svg"');
 
@@ -334,6 +345,47 @@ describe("the client portal", () => {
       refused.headers.get("www-authenticate") ?? "",
       `realm="${REALM}"`,
     );
+  });
+
+  it("renders a product landing and protects bookmarked workspace pages", async () => {
+    const landing = await fetch(`${appOrigin}/`);
+    const html = await landing.text();
+    assertStringIncludes(html, "Your project workspace");
+    assertStringIncludes(html, "Need access?");
+    assertStringIncludes(html, 'href="/auth/login"');
+    assertEquals((html.match(/<h1(?:>|\s)/g) ?? []).length, 1);
+    assert(!html.includes("Loading…"));
+    assert(!html.includes("How this page was authorized"));
+    assert(!html.includes("/api/check"));
+    const missing = await fetch(`${appOrigin}/nope`);
+    assertStringIncludes(await missing.text(), "Page not found");
+    for (
+      const path of [
+        "/projects",
+        "/projects/apollo",
+        "/documents/apollo-brief",
+        "/documents/apollo-brief/edit?from=project",
+      ]
+    ) {
+      const guarded = await fetch(`${appOrigin}${path}`, {
+        redirect: "manual",
+      });
+      await guarded.body?.cancel();
+      assertEquals(guarded.status, 302, path);
+      assertEquals(
+        guarded.headers.get("location"),
+        `/auth/login?return_to=${encodeURIComponent(path)}`,
+      );
+    }
+    tenant.signInAs("viewer");
+    const browser = new Browser();
+    const signedIn = await browser.follow(`${appOrigin}/auth/login`);
+    await signedIn.body?.cancel();
+    assertEquals(new URL(signedIn.url).pathname, "/projects");
+    const entry = await browser.fetch(`${appOrigin}/`);
+    await entry.body?.cancel();
+    assertEquals(entry.status, 302);
+    assertEquals(entry.headers.get("location"), "/projects");
   });
 
   it("signs a person in through the tenant and back to a session of their own", async () => {
@@ -416,5 +468,116 @@ describe("the client portal", () => {
       (reread.body.document as { body: string }).body === revision,
       "the revision should be what the next reader sees",
     );
+  });
+
+  it("stamps a document with when it was last revised, as an ISO timestamp", async () => {
+    const opened = (await api("editor", "/documents/apollo-invoice")).body
+      .document as { updatedAt: string };
+    assertEquals(new Date(opened.updatedAt).toISOString(), opened.updatedAt);
+    const revised = await api("editor", "/documents/apollo-invoice", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ body: `Paid ${crypto.randomUUID()}` }),
+    });
+    assertEquals(revised.status, 200);
+    const saved = (revised.body.document as { updatedAt: string }).updatedAt;
+    assert(
+      Date.parse(saved) > Date.parse(opened.updatedAt),
+      "a revision moves updatedAt forward",
+    );
+    const reread = (await api("editor", "/documents/apollo-invoice")).body
+      .document as { updatedAt: string };
+    assertEquals(reread.updatedAt, saved);
+  });
+
+  it("keeps the session across the tenant's redirect chain back to a workspace page", async () => {
+    tenant.signInAs("viewer");
+    const browser = new Browser();
+    const returned = await browser.follow(
+      `${appOrigin}/auth/login?return_to=${encodeURIComponent("/projects")}`,
+    );
+    const html = await returned.text();
+    assertEquals(
+      [returned.status, new URL(returned.url).pathname],
+      [200, "/projects"],
+      "a SameSite=Strict cookie is withheld on the redirect chain back from the tenant, and the /projects guard would send the person to sign-in forever",
+    );
+    assertStringIncludes(html, "Projects");
+    const sessionCookies = browser.setCookies.filter((entry) =>
+      entry.startsWith(`${appOrigin} `)
+    );
+    assert(sessionCookies.length > 0, "the callback set this app's cookie");
+    assert(
+      sessionCookies.every((entry) => /;\s*SameSite=Lax/i.test(entry)),
+      `this app's cookie attributes: ${sessionCookies.join(" | ")}`,
+    );
+  });
+
+  it("answers a path it does not serve with 404 and the not-found page, and sends /documents to the projects", async () => {
+    for (
+      const path of [
+        "/nope",
+        "/projects/apollo/x",
+        "/documents/apollo-brief/nope",
+        "/documents/apollo-brief/edit/x",
+      ]
+    ) {
+      tenant.signInAs("viewer");
+      const browser = new Browser();
+      const signedIn = await browser.follow(`${appOrigin}/auth/login`);
+      await signedIn.body?.cancel();
+      const missing = await browser.fetch(`${appOrigin}${path}`);
+      const html = await missing.text();
+      assertEquals(missing.status, 404, path);
+      assertStringIncludes(html, "Page not found", path);
+      assert(!html.includes("Something went wrong"), path);
+      assertEquals((html.match(/<h1(?:>|\s)/g) ?? []).length, 1, path);
+      const index = await browser.fetch(`${appOrigin}/documents`);
+      await index.body?.cancel();
+      assertEquals(index.status, 302);
+      assertEquals(index.headers.get("location"), "/projects");
+    }
+    const anonymous = await fetch(`${appOrigin}/nope`);
+    await anonymous.body?.cancel();
+    assertEquals(anonymous.status, 404);
+  });
+
+  it("names the brand link by its visible text alone", async () => {
+    const landing = await fetch(`${appOrigin}/`);
+    const html = await landing.text();
+    const brandLinks = html.match(/<a\s[^>]*href="\/"[^>]*>/g) ?? [];
+    assert(brandLinks.length > 0, "the landing links home");
+    for (const link of brandLinks) {
+      assert(!/aria-label/.test(link), link);
+    }
+  });
+});
+
+Deno.test("hides developer diagnostics when APP_ENV is unset", async () => {
+  const { code, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
+    args: [
+      "eval",
+      'Deno.env.delete("APP_ENV"); const { loader } = await import("./routes/main.ts"); console.log(JSON.stringify(loader({ request: new Request("http://127.0.0.1/") })));',
+    ],
+    cwd: import.meta.dirname,
+    env: {
+      APP_ENV: "",
+      APP_ORIGIN: "http://127.0.0.1:1",
+      UDIBO_ISSUER: "http://127.0.0.1:1",
+      UDIBO_CLIENT_ID: "loader-test",
+      UDIBO_CLIENT_SECRET: "loader-test-secret",
+      DATABASE_URL: "postgres://127.0.0.1:1/unused",
+      OTEL_DENO: "false",
+    },
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  assertEquals(code, 0, new TextDecoder().decode(stderr));
+  assertEquals(JSON.parse(new TextDecoder().decode(stdout)), {
+    hasSession: false,
+    accountUrl: `http://127.0.0.1:1/security?return_to=${
+      encodeURIComponent("http://127.0.0.1:1/projects")
+    }`,
+    isDevelopment: false,
   });
 });

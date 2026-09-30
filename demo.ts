@@ -153,7 +153,7 @@ async function main(): Promise<void> {
     "Restart with another name to switch person: deno task demo carol",
     "As carol, Apollo is visible and Borealis is hidden. As dan, only one document is visible.",
     "As ada, revise a document. As eve, the workspace is empty.",
-    "Sharing controls report access; this portal does not yet change who can see a document.",
+    "Each person sees only what was shared with them; who can see a document is decided on the tenant, not in this app.",
     "Hosted account pages and email are not provided by the local demo.",
     "Use --reset to recreate only the demo database. Identity changes reset on restart.",
     "Ctrl-C stops the demo.",
