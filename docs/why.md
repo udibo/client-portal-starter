@@ -9,7 +9,10 @@ that one stays a quickstart. It is yours to keep, rewrite or delete.
   tenant's endpoints from
   `{UDIBO_ISSUER}/.well-known/oauth-authorization-server` (RFC 8414) and runs
   the authorization-code flow through `@udibo/oauth2`'s Hono BFF. Tokens live
-  server-side behind an HttpOnly cookie and never reach the browser.
+  server-side, encrypted in this app's own database behind an HttpOnly cookie,
+  and never reach the browser. Sessions survive a restart, every instance on the
+  database honours the same cookie, and signing out ends the session on the
+  server.
 - **Renders a page of documents with one question per level, not one per row.**
   `GET /api/documents` takes the candidate ids from this app's own workspace and
   asks `POST {UDIBO_ISSUER}/api/check/batch` once for the documents and once for
@@ -94,6 +97,26 @@ the write proportional to the document count and leaves your app owning
 revocation consistency — a trade, and this template takes the read-side cost
 instead. The tenant does not yet hold the edge itself, and one request cannot
 yet name several resources.
+
+## Sessions that survive a restart
+
+The BFF keeps its sessions in this app's own `sessions` table, through
+`data/session-store.ts`, rather than in the toolkit's encrypted cookie. The
+cookie-only store needs no database, and that is the whole of its appeal: its
+`destroy` cannot end a session, because the cookie _is_ the session and a copy
+of it keeps working until it expires — sign-out clears one browser and nothing
+else, and a deployment cannot end a session it has learned is compromised. A row
+in your database can be deleted, so here sign-out is a server-side fact, a
+restart keeps everyone signed in, and every instance on the database answers the
+same cookie. The table is built so that reading it gains an attacker little: the
+cookie value is a 256-bit random secret stored only as its SHA-256, so the rows
+cannot be turned into working cookies, and the session — tokens, claims and all
+— is one AES-256-GCM ciphertext under a key derived from `SESSION_SECRET` with a
+fresh nonce per write, bound to its own row, so the rows cannot be turned into
+tokens either. `SESSION_SECRET` accepts a list so the key can rotate without a
+sign-out: the first entry seals, every entry opens, and the old one can go once
+the 14-day session lifetime has passed. Expired rows are simply ignored by every
+read and purged on the next sign-in, so there is no job to schedule.
 
 ## Product pages
 
