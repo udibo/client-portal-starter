@@ -5,19 +5,13 @@
  * @module
  */
 
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, gt, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/db/mod.ts";
 import {
   documents as documentsTable,
   projects as projectsTable,
 } from "@/db/schema.ts";
-
-/** One engagement, the wider thing authority can be granted over. */
-export interface Project {
-  id: string;
-  name: string;
-}
 
 /** One document, owned by exactly one project. */
 export interface Document {
@@ -38,25 +32,54 @@ function toDocument(row: typeof documentsTable.$inferSelect): Document {
   };
 }
 
-/** Every project this workspace holds. */
-export async function projects(): Promise<Project[]> {
-  const rows = await db.select().from(projectsTable).orderBy(
-    asc(projectsTable.id),
-  );
-  return rows.map((row) => ({ id: row.id, name: row.name }));
+/** The names of the projects with these ids, keyed by id; an unknown id is absent. */
+export async function projectNames(
+  ids: string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const rows = await db.select({
+    id: projectsTable.id,
+    name: projectsTable.name,
+  })
+    .from(projectsTable).where(inArray(projectsTable.id, ids));
+  return new Map(rows.map((row) => [row.id, row.name]));
+}
+
+/** One page of the workspace's documents, in listing order. */
+export interface DocumentPage {
+  documents: Document[];
+  /** The last document's position, when more documents follow it. */
+  next?: string;
 }
 
 /**
- * Every document this workspace holds, in a stable order. Deliberately
- * unfiltered: what exists is this workspace's answer, and who may see it is
- * the tenant's — so the caller of this function still owes an authorization
- * question before showing a single row.
+ * Up to `limit` of the documents this workspace holds, in listing order,
+ * starting after the position `after`. A document's position is the hex
+ * SHA-256 of `orderKey` followed by its id, so with a secret `orderKey` the
+ * order says nothing about which ids exist. Every page hashes every document,
+ * which is cheap at thousands of rows; past that, keep an indexed random sort
+ * column instead.
+ *
+ * Deliberately unfiltered: what exists is this workspace's answer, and who may
+ * see it is the tenant's — so the caller of this function still owes an
+ * authorization question before showing a single row.
  */
-export async function documents(): Promise<Document[]> {
-  const rows = await db.select().from(documentsTable).orderBy(
-    asc(documentsTable.id),
-  );
-  return rows.map(toDocument);
+export async function documents(
+  page: { orderKey: string; after?: string; limit: number },
+): Promise<DocumentPage> {
+  const position = sql<
+    string
+  >`encode(sha256(convert_to(${page.orderKey} || ${documentsTable.id}, 'UTF8')), 'hex')`;
+  const rows = await db.select({ document: documentsTable, position })
+    .from(documentsTable)
+    .where(page.after === undefined ? undefined : gt(position, page.after))
+    .orderBy(asc(position))
+    .limit(page.limit + 1);
+  const shown = rows.slice(0, page.limit);
+  return {
+    documents: shown.map((row) => toDocument(row.document)),
+    next: rows.length > page.limit ? shown.at(-1)!.position : undefined,
+  };
 }
 
 /** The document with this id, or `undefined`. */

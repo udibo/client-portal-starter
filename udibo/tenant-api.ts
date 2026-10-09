@@ -17,6 +17,8 @@
  * @module
  */
 
+import { pooledMap } from "@std/async/pool";
+
 import { UDIBO_ISSUER } from "@/config.ts";
 
 /** A resource as both the tenant and this workspace name it. */
@@ -53,7 +55,14 @@ export class TenantApiError extends Error {
  * question naming more, so a longer candidate list is split rather than
  * truncated — truncating would silently hide rows the caller is entitled to.
  */
-const CANDIDATES_PER_QUESTION = 100;
+export const CANDIDATES_PER_QUESTION = 100;
+
+/**
+ * How many batched questions one call has in flight at once. Asking one at a
+ * time makes a large page as slow as its slowest chain of answers; asking all
+ * at once sends the tenant a burst it may rate-limit.
+ */
+const QUESTIONS_IN_FLIGHT = 4;
 
 async function askTenant(
   path: string,
@@ -95,10 +104,18 @@ export async function checkResource(
   return answer.results;
 }
 
+/** Candidate ids of one resource type, all to be asked about together. */
+export interface CandidateSet {
+  type: string;
+  ids: string[];
+}
+
 /**
- * The same question over many candidate resources of one type, keyed by id.
- * One request per {@linkcode CANDIDATES_PER_QUESTION} candidates, so rendering
- * a page of rows costs a call per page rather than a call per row.
+ * The same question over many candidate resources, answered for each set in
+ * the order given and keyed by id. One request per
+ * {@linkcode CANDIDATES_PER_QUESTION} candidates of a type, so rendering a page
+ * of rows costs a call per hundred rows rather than a call per row, with at
+ * most {@linkcode QUESTIONS_IN_FLIGHT} requests in flight across every set.
  *
  * Candidates come from your own database. The tenant holds no list of what
  * exists — an id nobody has ever granted anything on is answered from the
@@ -109,22 +126,44 @@ export async function checkResource(
  */
 export async function checkResources(
   authorization: string,
-  type: string,
-  ids: string[],
+  sets: CandidateSet[],
   permissions: string[],
-): Promise<BatchedAnswers> {
-  const answers = new Map<string, PermissionAnswers>();
-  let questions = 0;
-  for (let from = 0; from < ids.length; from += CANDIDATES_PER_QUESTION) {
-    const page = ids.slice(from, from + CANDIDATES_PER_QUESTION);
-    const answer = await askTenant("/api/check/batch", authorization, {
-      permissions,
-      resource: { type, ids: page },
-    }) as { results: Record<string, PermissionAnswers> };
-    questions++;
-    for (const id of page) {
-      answers.set(id, answer.results[id] ?? {});
+): Promise<BatchedAnswers[]> {
+  const questions = sets.flatMap(({ type, ids }, set) => {
+    const pages = [];
+    for (let from = 0; from < ids.length; from += CANDIDATES_PER_QUESTION) {
+      pages.push({
+        set,
+        type,
+        ids: ids.slice(from, from + CANDIDATES_PER_QUESTION),
+      });
     }
+    return pages;
+  });
+  const answered: BatchedAnswers[] = sets.map(() => ({
+    answers: new Map(),
+    questions: 0,
+  }));
+  const answers = pooledMap(
+    QUESTIONS_IN_FLIGHT,
+    questions,
+    async (question) => {
+      const answer = await askTenant("/api/check/batch", authorization, {
+        permissions,
+        resource: { type: question.type, ids: question.ids },
+      }) as { results: Record<string, PermissionAnswers> };
+      return { ...question, results: answer.results };
+    },
+  );
+  try {
+    for await (const { set, ids, results } of answers) {
+      answered[set].questions++;
+      for (const id of ids) {
+        answered[set].answers.set(id, results[id] ?? {});
+      }
+    }
+  } catch (error) {
+    throw error instanceof AggregateError ? error.errors[0] : error;
   }
-  return { answers, questions };
+  return answered;
 }

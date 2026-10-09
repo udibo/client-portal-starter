@@ -14,16 +14,19 @@ import {
   assertFalse,
   assertStringIncludes,
 } from "@std/assert";
+import { delay } from "@std/async/delay";
 import { afterAll, beforeAll, describe, it } from "@std/testing/bdd";
 import { Client } from "pg";
 
 import { createFakeTenant, type FakeTenant } from "@udibo/oauth2/testing";
 
 import { pageTitle, REALM } from "./brand.ts";
+import { ListingCursors } from "./listing-cursor.ts";
 import { migrateDatabase } from "./db/migrate.ts";
 import { seedDatabase } from "./db/seed.ts";
 
 const CLIENT = { id: "client-portal", secret: "client-portal-secret" };
+const HOSTILE_USERNAME = `</script><img src=x onerror=alert(1)>"'&`;
 
 function closeQuietly(connection: Deno.Conn): void {
   try {
@@ -228,6 +231,11 @@ describe("the client portal", () => {
   const databaseName = `client_portal_test_${crypto.randomUUID().slice(0, 8)}`;
   /** Every access token the app has presented to the tenant for introspection. */
   const introspected = new Set<string>();
+  /**
+   * The batched questions the app has asked the tenant: how many, how many it
+   * had in flight at once, and how long the tenant holds each before answering.
+   */
+  const batches = { asked: 0, inFlight: 0, peak: 0, holdMs: 0, refuseWith: 0 };
 
   /** Starts the app the way the README configures it, on an OS-assigned port. */
   async function startApp(
@@ -238,7 +246,11 @@ describe("the client portal", () => {
     const child = new Deno.Command(Deno.execPath(), {
       args: ["run", "-P=serve", "--env-file", "main.ts"],
       cwd: import.meta.dirname,
-      env: { ...env, DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0" },
+      env: {
+        ...env,
+        DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
+        OTEL_DENO: "false",
+      },
       stdout: "null",
       stderr: "piped",
     }).spawn();
@@ -260,11 +272,23 @@ describe("the client portal", () => {
     tenantServer = Deno.serve(
       { hostname: "127.0.0.1", port: 0, onListen() {} },
       async (request) => {
-        if (new URL(request.url).pathname === "/api/oauth2/introspect") {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/api/oauth2/introspect") {
           const token = (await request.clone().formData()).get("token");
           if (typeof token === "string") introspected.add(token);
         }
-        return tenant.fetch(request);
+        if (pathname !== "/api/check/batch") return tenant.fetch(request);
+        batches.asked++;
+        batches.peak = Math.max(batches.peak, ++batches.inFlight);
+        try {
+          if (batches.holdMs > 0) await delay(batches.holdMs);
+          if (batches.refuseWith > 0) {
+            return new Response(null, { status: batches.refuseWith });
+          }
+          return await tenant.fetch(request);
+        } finally {
+          batches.inFlight--;
+        }
       },
     );
     tenant = await createFakeTenant({
@@ -276,11 +300,25 @@ describe("the client portal", () => {
       ...CLIENT,
       redirectUris: [`${appOrigin}/auth/callback`],
     });
-    for (const id of ["editor", "viewer", "colleague", "outsider"]) {
+    for (
+      const id of [
+        "editor",
+        "viewer",
+        "colleague",
+        "colleague-peer",
+        "outsider",
+        "archivist",
+      ]
+    ) {
       await tenant.addUser({ id, username: id });
     }
+    await tenant.addUser({
+      id: "hostile",
+      username: HOSTILE_USERNAME,
+    });
     tenant.addOrganization({ id: "org-northwind", slug: "northwind" });
     tenant.addMember("org-northwind", "colleague");
+    tenant.addMember("org-northwind", "colleague-peer");
     for (const type of ["document", "project"]) {
       tenant.registerResourceType(type);
     }
@@ -297,6 +335,11 @@ describe("the client portal", () => {
     tenant.grant({
       resource: { type: "document", id: "borealis-brief" },
       subject: { type: "organization", id: "org-northwind" },
+      permissions: ["documents:read"],
+    });
+    tenant.grant({
+      resource: { type: "project", id: "worklog" },
+      subject: { type: "user", id: "archivist" },
       permissions: ["documents:read"],
     });
 
@@ -503,6 +546,361 @@ describe("the client portal", () => {
     assertEquals(status, 404);
   });
 
+  const listed = (body: Record<string, unknown>) =>
+    (body.documents as { id: string }[]).map((document) => document.id);
+
+  const after = (cursor: unknown) =>
+    `&cursor=${encodeURIComponent(String(cursor))}`;
+
+  const SEEDED = ["apollo-brief", "apollo-invoice", "borealis-brief"];
+
+  /**
+   * The listing's order key, derived here from the secret and the label
+   * rather than through `ListingCursors`, so a key the app stops taking from
+   * SESSION_SECRET disagrees with this one.
+   */
+  async function orderKeyFor(secret: string): Promise<string> {
+    const encoder = new TextEncoder();
+    const base = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(secret),
+      "HKDF",
+      false,
+      ["deriveBits"],
+    );
+    const bits = await crypto.subtle.deriveBits(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: new Uint8Array(0),
+        info: encoder.encode("client-portal:listing-order:v1"),
+      },
+      base,
+      256,
+    );
+    return Array.from(
+      new Uint8Array(bits),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+  }
+
+  /** Where each id falls in the listing: the hex SHA-256 of the order key and the id. */
+  async function positionsOf(ids: string[]): Promise<Map<string, string>> {
+    const orderKey = await orderKeyFor(sessionSecret);
+    const positions = new Map<string, string>();
+    for (const id of ids) {
+      const digest = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(orderKey + id),
+      );
+      positions.set(
+        id,
+        Array.from(
+          new Uint8Array(digest),
+          (byte) => byte.toString(16).padStart(2, "0"),
+        ).join(""),
+      );
+    }
+    return positions;
+  }
+
+  function inListingOrder(positions: Map<string, string>): string[] {
+    return [...positions].sort(([, one], [, other]) => one < other ? -1 : 1)
+      .map(([id]) => id);
+  }
+
+  it("keeps a sparse page's cursor from naming the document it stopped at", async () => {
+    const positions = await positionsOf(SEEDED);
+    const order = inListingOrder(positions);
+    const pages: { documents: string[]; nextCursor: unknown }[] = [];
+    let query = "/documents?limit=1";
+    while (pages.length <= SEEDED.length) {
+      const page = await api("viewer", query);
+      assertEquals(page.status, 200);
+      pages.push({
+        documents: listed(page.body),
+        nextCursor: page.body.nextCursor,
+      });
+      if (page.body.nextCursor === null) break;
+      query = `/documents?limit=1${after(page.body.nextCursor)}`;
+    }
+    assertEquals(
+      pages.map((page) => page.documents),
+      order.map((id) => id === "apollo-brief" ? [id] : []),
+      "a page of one shows its document only when this person may read it, and comes back empty with more to follow otherwise",
+    );
+    const cursors = pages.slice(0, -1).map((page) => String(page.nextCursor));
+    const opener = new ListingCursors(sessionSecret);
+    assertEquals(
+      await Promise.all(cursors.map((cursor) => opener.open("viewer", cursor))),
+      order.slice(0, -1).map((id) => positions.get(id)!),
+      "each cursor holds the position of the document its page stopped at, sealed under SESSION_SECRET",
+    );
+    assertEquals(
+      await new ListingCursors(base64url(new Uint8Array(32))).open(
+        "viewer",
+        cursors[0],
+      ),
+      null,
+      "a key anyone could know does not open it",
+    );
+    assertEquals(
+      new Set(cursors.map((cursor) => cursor.length)).size,
+      1,
+      "every cursor has the same length, so it does not measure the id it stopped at",
+    );
+    for (const cursor of cursors) {
+      const decoded = new TextDecoder().decode(
+        Uint8Array.from(
+          atob(cursor.replace(/-/g, "+").replace(/_/g, "/")),
+          (character) => character.charCodeAt(0),
+        ),
+      );
+      for (const named of [...SEEDED, ...positions.values()]) {
+        assertFalse(
+          cursor.includes(named) || decoded.includes(named),
+          "a page can stop at a document this person cannot read, so a readable cursor would tell them it exists",
+        );
+      }
+    }
+  });
+
+  it("answers 502 when the tenant refuses a batched question", async () => {
+    batches.refuseWith = 503;
+    try {
+      const answer = await api("editor", "/documents");
+      assertEquals(
+        [answer.status, answer.body.error],
+        [502, "bad_gateway"],
+      );
+    } finally {
+      batches.refuseWith = 0;
+    }
+  });
+
+  it("refuses a cursor it did not issue, or issued to another person, before asking the tenant anything", async () => {
+    const issued = String(
+      (await api("colleague", "/documents?limit=1")).body.nextCursor,
+    );
+    const resumed = await api(
+      "colleague",
+      `/documents?limit=1${after(issued)}`,
+    );
+    assertEquals(resumed.status, 200, "the person it was issued to resumes");
+    const altered = issued.slice(0, 16) +
+      (issued[16] === "A" ? "B" : "A") + issued.slice(17);
+    const forged = base64url(crypto.getRandomValues(new Uint8Array(48)));
+    batches.asked = 0;
+    const answers: Record<string, unknown> = {};
+    for (
+      const [name, userId, cursor] of [
+        ["empty", "colleague", ""],
+        ["malformed", "colleague", "not a cursor!"],
+        ["forged", "colleague", forged],
+        ["altered", "colleague", altered],
+        ["another person in the same organization", "colleague-peer", issued],
+        ["a person in no organization", "viewer", issued],
+      ]
+    ) {
+      answers[name] = await api(userId, `/documents?${after(cursor)}`);
+    }
+    const refused = {
+      status: 400,
+      body: {
+        error: "invalid_request",
+        detail: "That cursor is not from this listing. Start again without it.",
+      },
+    };
+    assertEquals(answers, {
+      "empty": refused,
+      "malformed": refused,
+      "forged": refused,
+      "altered": refused,
+      "another person in the same organization": refused,
+      "a person in no organization": refused,
+    });
+    assertEquals(batches.asked, 0, "every refusal came before a question");
+  });
+
+  it("refuses a limit outside 1 to 500 before asking the tenant anything", async () => {
+    batches.asked = 0;
+    const answers: Record<string, unknown> = {};
+    for (const limit of ["0", "-1", "501", "1.5", "1e2", "abc", "", " 5"]) {
+      answers[limit] = await api(
+        "editor",
+        `/documents?limit=${encodeURIComponent(limit)}`,
+      );
+    }
+    const refused = {
+      status: 400,
+      body: {
+        error: "invalid_request",
+        detail: "limit is a whole number from 1 to 500.",
+      },
+    };
+    assertEquals(
+      answers,
+      Object.fromEntries(Object.keys(answers).map((limit) => [limit, refused])),
+    );
+    assertEquals(batches.asked, 0, "every refusal came before a question");
+    for (const limit of ["1", "500"]) {
+      const accepted = await api("editor", `/documents?limit=${limit}`);
+      assertEquals(accepted.status, 200, limit);
+    }
+  });
+
+  describe("a workspace past 100 documents", () => {
+    const WORKLOG = Array.from(
+      { length: 400 },
+      (_, index) => `worklog-${String(index + 1).padStart(4, "0")}`,
+    );
+
+    async function onAppDatabase(
+      sql: string,
+      values: unknown[] = [],
+    ): Promise<void> {
+      const client = new Client({ connectionString: appEnv.DATABASE_URL });
+      await client.connect();
+      try {
+        await client.query(sql, values);
+      } finally {
+        await client.end();
+      }
+    }
+
+    beforeAll(async () => {
+      await onAppDatabase(
+        "INSERT INTO projects (id, name) VALUES ('worklog', 'Worklog')",
+      );
+      await onAppDatabase(
+        "INSERT INTO documents (id, project_id, title, body) SELECT id, 'worklog', id, 'An entry.' FROM unnest($1::text[]) AS id",
+        [WORKLOG],
+      );
+    });
+
+    afterAll(async () => {
+      await onAppDatabase("DELETE FROM documents WHERE project_id = 'worklog'");
+      await onAppDatabase("DELETE FROM projects WHERE id = 'worklog'");
+    });
+
+    it("asks one question per level per batch on a page past 100 documents, and pages through every document once", async () => {
+      batches.asked = 0;
+      const first = await api("archivist", "/documents?limit=300");
+      assertEquals(
+        [first.body.levelsAsked, first.body.questionsAsked, batches.asked],
+        [["document", "project"], 6, 6],
+        "300 candidate documents are three batches of 100, and each batch's projects one more, counted both by the route and at the tenant",
+      );
+      batches.asked = 0;
+      const second = await api(
+        "archivist",
+        `/documents?limit=300${after(first.body.nextCursor)}`,
+      );
+      assertEquals(
+        [second.body.questionsAsked, batches.asked, second.body.nextCursor],
+        [4, 4, null],
+        "the last 103 candidates are two batches of documents and two of their projects",
+      );
+      assertEquals(
+        [...listed(first.body), ...listed(second.body)],
+        inListingOrder(await positionsOf(WORKLOG)),
+        "the pages run in the keyed order, and the second starts where the first stopped: no document twice and none skipped",
+      );
+    });
+
+    it("asks the same number of questions however a page's hidden documents spread across projects", async () => {
+      const together = await api("viewer", "/documents?limit=500");
+      await onAppDatabase(
+        "INSERT INTO projects (id, name) SELECT 'spread-' || n, 'Spread' FROM generate_series(1, 150) AS n",
+      );
+      try {
+        await onAppDatabase(
+          "UPDATE documents SET project_id = 'spread-' || (1 + substring(id from 9)::int % 150) WHERE project_id = 'worklog'",
+        );
+        const spread = await api("viewer", "/documents?limit=500");
+        assertEquals(
+          [together.body.questionsAsked, spread.body.questionsAsked],
+          [10, 10],
+          "403 candidates are five windows of documents and five of their projects, whether the 400 this person cannot see sit in one project or in 150: asking about the page's projects at once would count them",
+        );
+      } finally {
+        await onAppDatabase(
+          "UPDATE documents SET project_id = 'worklog' WHERE project_id LIKE 'spread-%'",
+        );
+        await onAppDatabase("DELETE FROM projects WHERE id LIKE 'spread-%'");
+      }
+    });
+
+    it("lists what a person was granted in every window of a page, by document and by project", async () => {
+      const order = inListingOrder(await positionsOf([...SEEDED, ...WORKLOG]));
+      const windows = [0, 100, 200, 300, 400];
+      const direct = windows.map((from) => order[from]);
+      const viaProject = windows.map((from) => order[from + 1]);
+      const homeOf = (id: string) =>
+        id.startsWith("worklog-") ? "worklog" : id.split("-")[0];
+      await tenant.addUser({ id: "late-reader", username: "late-reader" });
+      for (const id of direct) {
+        tenant.grant({
+          resource: { type: "document", id },
+          subject: { type: "user", id: "late-reader" },
+          permissions: ["documents:read"],
+        });
+      }
+      for (const at of windows.keys()) {
+        tenant.grant({
+          resource: { type: "project", id: `late-${at}` },
+          subject: { type: "user", id: "late-reader" },
+          permissions: ["documents:read"],
+        });
+      }
+      await onAppDatabase(
+        "INSERT INTO projects (id, name) SELECT 'late-' || n, 'Late' FROM generate_series(0, 4) AS n",
+      );
+      try {
+        for (const [at, id] of viaProject.entries()) {
+          await onAppDatabase(
+            "UPDATE documents SET project_id = $2 WHERE id = $1",
+            [id, `late-${at}`],
+          );
+        }
+        const page = await api("late-reader", "/documents?limit=500");
+        assertEquals(
+          (page.body.documents as { id: string; readableVia: string }[])
+            .map((row) => `${row.id}:${row.readableVia}`).sort(),
+          [
+            ...direct.map((id) => `${id}:document`),
+            ...viaProject.map((id) => `${id}:project`),
+          ].sort(),
+          "403 candidates are five windows of a hundred, and this person holds a document grant and a grant on a project of that window's own in each: dropping any window's answers would silently hide rows they were granted",
+        );
+      } finally {
+        for (const id of viaProject) {
+          await onAppDatabase(
+            "UPDATE documents SET project_id = $2 WHERE id = $1",
+            [id, homeOf(id)],
+          );
+        }
+        await onAppDatabase("DELETE FROM projects WHERE id LIKE 'late-%'");
+      }
+    });
+
+    it("asks a page's batched questions concurrently, at most four at a time", async () => {
+      batches.peak = 0;
+      batches.holdMs = 100;
+      try {
+        const page = await api("archivist", "/documents?limit=500");
+        assertEquals(page.body.questionsAsked, 10);
+        assertEquals(
+          batches.peak,
+          4,
+          "ten questions with four in flight at once: one at a time is slow at this size, and all at once is a burst the tenant may refuse",
+        );
+      } finally {
+        batches.holdMs = 0;
+      }
+    });
+  });
+
   it("lets a reviser revise and refuses a reader", async () => {
     const readOnly = await api("viewer", "/documents/apollo-brief", {
       method: "PATCH",
@@ -701,6 +1099,270 @@ describe("the client portal", () => {
     assertEquals((await sessionRows()).length, before - 1);
   });
 
+  async function page(
+    path: string,
+    cookie?: string,
+  ): Promise<{ response: Response; html: string }> {
+    const response = await fetch(`${appOrigin}${path}`, {
+      headers: cookie ? { cookie: `${SESSION_COOKIE}=${cookie}` } : {},
+      redirect: "manual",
+    });
+    return { response, html: await response.text() };
+  }
+
+  function assertSignedInShell(html: string, name: string): void {
+    assertStringIncludes(html, `${name}, account menu`);
+    assertStringIncludes(html, '<nav aria-label="Primary"');
+    assertStringIncludes(html, 'href="/auth/logout"');
+    assertFalse(html.includes("Your session ended"));
+  }
+
+  function assertSessionEnded(html: string): void {
+    assertStringIncludes(html, "Your session ended</h1>");
+    assertStringIncludes(html, 'href="/auth/login?return_to=');
+    assertEquals(html.match(/<h1[\s>]/g)?.length, 1);
+    assertFalse(html.includes("account menu"));
+    assertFalse(html.includes('href="/auth/logout"'));
+    assertFalse(html.includes('<nav aria-label="Primary"'));
+  }
+
+  it("renders the signed-in shell on the server for a live session, with the person's name", async () => {
+    const browser = await signedIn("viewer");
+    const cookie = browser.cookie(SESSION_COOKIE)!;
+    for (
+      const path of [
+        "/projects",
+        "/projects/apollo",
+        "/documents/apollo-brief",
+        "/documents/apollo-brief/edit?from=project",
+      ]
+    ) {
+      const { response, html } = await page(path, cookie);
+      assertEquals(response.status, 200, path);
+      assertSignedInShell(html, "viewer");
+    }
+  });
+
+  it("sends a document built from a person's session with a private, no-store policy", async () => {
+    const browser = await signedIn("viewer");
+    const { response } = await page(
+      "/projects",
+      browser.cookie(SESSION_COOKIE),
+    );
+    assertEquals(response.headers.get("cache-control"), "private, no-store");
+  });
+
+  it("marks a redirect, a not-found page and a data request private and no-store as well", async () => {
+    const browser = await signedIn("viewer");
+    const cookie = browser.cookie(SESSION_COOKIE)!;
+    const policy = "private, no-store";
+
+    const redirect = await page("/", cookie);
+    assertEquals(redirect.response.status, 302);
+    assertEquals(redirect.response.headers.get("cache-control"), policy);
+
+    const guard = await page("/projects");
+    assertEquals(guard.response.status, 302);
+    assertEquals(guard.response.headers.get("cache-control"), policy);
+
+    const missing = await page("/nope", cookie);
+    assertEquals(missing.response.status, 404);
+    assertEquals(missing.response.headers.get("cache-control"), policy);
+
+    const data = await fetch(`${appOrigin}/projects`, {
+      headers: {
+        cookie: `${SESSION_COOKIE}=${cookie}`,
+        "x-juniper-route-id": "/",
+      },
+    });
+    const body = await data.text();
+    assertEquals(data.status, 200);
+    assertEquals(data.headers.get("cache-control"), policy);
+    assertStringIncludes(body, "viewer");
+    assertFalse(body.includes(cookie));
+  });
+
+  it("renders a path that looks like a file as a page, with the person's shell", async () => {
+    const browser = await signedIn("viewer");
+    const { response, html } = await page(
+      "/projects/x.y",
+      browser.cookie(SESSION_COOKIE),
+    );
+    assertEquals(response.status, 200);
+    assertSignedInShell(html, "viewer");
+    assertEquals(response.headers.get("cache-control"), "private, no-store");
+  });
+
+  it("decides what is a page from the decoded path, as routing does", async () => {
+    const browser = await signedIn("viewer");
+    const cookie = browser.cookie(SESSION_COOKIE)!;
+    const api = await page("/%61pi/me", cookie);
+    assertEquals(api.response.status, 403, "the request reached the API");
+    assert(api.response.headers.get("cache-control") !== "private, no-store");
+    const file = await fetch(`${appOrigin}/%66avicon.svg`, {
+      headers: { cookie: `${SESSION_COOKIE}=${cookie}` },
+    });
+    await file.body?.cancel();
+    assertEquals(file.status, 200);
+    assert(file.headers.get("cache-control") !== "private, no-store");
+  });
+
+  it("escapes a username that carries markup, in the shell and in the data the page hydrates from", async () => {
+    const browser = await signedIn("hostile");
+    const cookie = browser.cookie(SESSION_COOKIE)!;
+    for (const path of ["/projects", "/documents/apollo-brief"]) {
+      const { html } = await page(path, cookie);
+      assertSignedInShell(html, escapedHtml(HOSTILE_USERNAME));
+      assertFalse(html.includes("<img"), "markup from the name is live");
+      assertStringIncludes(
+        html,
+        "\\u003c/script>\\u003cimg src=x onerror=alert(1)>",
+        "the hydration data carries the name with its angle brackets escaped",
+      );
+      assertEquals(
+        html.match(/<\/script>/g)?.length,
+        html.match(/<script/g)?.length,
+        "the name closed a script element early",
+      );
+    }
+  });
+
+  it("leaves static files, health checks and the API out of the page policy", async () => {
+    const browser = await signedIn("viewer");
+    const cookie = `${SESSION_COOKIE}=${browser.cookie(SESSION_COOKIE)}`;
+    for (const path of ["/favicon.svg", "/healthz", "/api/me"]) {
+      const response = await fetch(`${appOrigin}${path}`, {
+        headers: { cookie },
+      });
+      await response.body?.cancel();
+      assert(
+        response.headers.get("cache-control") !== "private, no-store",
+        path,
+      );
+    }
+  });
+
+  it("keeps every credential, and the session's copy of the entitlements, out of the HTML it renders for a signed-in person", async () => {
+    const known = new Set(introspected);
+    const browser = await signedIn("viewer");
+    const cookie = browser.cookie(SESSION_COOKIE)!;
+    assertEquals(await documentsStatus(browser), 200);
+    const sessionTokens = [...introspected].filter((token) =>
+      !known.has(token)
+    );
+    assert(sessionTokens.length > 0, "the session's access token was read");
+
+    for (const path of ["/projects", "/documents/apollo-brief"]) {
+      const { html } = await page(path, cookie);
+      assertSignedInShell(html, "viewer");
+      assertFalse(html.includes(cookie), "the session cookie value");
+      for (const token of sessionTokens) {
+        assertFalse(html.includes(token), "the session's access token");
+      }
+      for (
+        const field of [
+          "accessToken",
+          "refreshToken",
+          "idToken",
+          "permissions",
+          "organizationId",
+          "organizationSlug",
+        ]
+      ) {
+        assertFalse(html.includes(field), field);
+      }
+    }
+  });
+
+  it("renders the same page and data for a document or project the caller can read, cannot read, and that does not exist", async () => {
+    const browser = await signedIn("editor");
+    const cookie = browser.cookie(SESSION_COOKIE)!;
+    const headers = { cookie: `${SESSION_COOKIE}=${cookie}` };
+    const shapes = [
+      {
+        path: (id: string) => `/documents/${id}`,
+        ids: ["apollo-brief", "borealis-brief", "no-such-document"],
+      },
+      {
+        path: (id: string) => `/documents/${id}/edit`,
+        ids: ["apollo-brief", "borealis-brief", "no-such-document"],
+      },
+      {
+        path: (id: string) => `/projects/${id}`,
+        ids: ["apollo", "borealis", "no-such-project"],
+      },
+    ];
+    const seenFor = async (path: string, id: string) => {
+      const withoutId = (text: string) =>
+        text.replaceAll(id, "{id}").replace(
+          /sessionExpiresIn\W+\d+/g,
+          "sessionExpiresIn",
+        );
+      const document = await page(path, cookie);
+      const data = await fetch(`${appOrigin}${path}`, {
+        headers: { ...headers, "x-juniper-route-id": "/" },
+      });
+      return {
+        status: document.response.status,
+        html: withoutId(document.html),
+        dataStatus: data.status,
+        data: withoutId(await data.text()),
+      };
+    };
+    for (const { path, ids } of shapes) {
+      const [readable, ...others] = await Promise.all(
+        ids.map((id) => seenFor(path(id), id)),
+      );
+      assertEquals(readable.status, 200, path("{id}"));
+      assertSignedInShell(readable.html, "editor");
+      for (const [index, other] of others.entries()) {
+        const label = `${path("{id}")} for ${ids[index + 1]}`;
+        assertEquals(other.status, readable.status, label);
+        assertEquals(other.dataStatus, readable.dataStatus, label);
+        assert(other.html === readable.html, `${label}: the HTML differs`);
+        assert(other.data === readable.data, `${label}: the data differs`);
+      }
+    }
+  });
+
+  it("renders the session-ended page, not the signed-in shell, once the session's row is destroyed", async () => {
+    const browser = await signedIn("viewer");
+    const cookie = browser.cookie(SESSION_COOKIE)!;
+    assertSignedInShell((await page("/projects", cookie)).html, "viewer");
+
+    await signOut(browser);
+
+    const { response, html } = await page("/projects", cookie);
+    assertEquals(response.status, 200);
+    assertSessionEnded(html);
+    assertSessionEnded((await page("/documents/apollo-brief", cookie)).html);
+  });
+
+  it("renders the session-ended page for a cookie that names no session", async () => {
+    const { response, html } = await page("/projects", "not-a-session");
+    assertEquals(response.status, 200);
+    assertSessionEnded(html);
+  });
+
+  it("reads a session past its maximum age as signed out", async () => {
+    const browser = await signedIn("viewer");
+    const cookie = browser.cookie(SESSION_COOKIE)!;
+    assertSignedInShell((await page("/projects", cookie)).html, "viewer");
+
+    const client = new Client({ connectionString: appEnv.DATABASE_URL });
+    await client.connect();
+    try {
+      await client.query(
+        "UPDATE sessions SET expires_at = now() - interval '1 minute' WHERE id = encode(sha256(convert_to($1, 'UTF8')), 'hex')",
+        [cookie],
+      );
+    } finally {
+      await client.end();
+    }
+
+    assertSessionEnded((await page("/projects", cookie)).html);
+  });
+
   it("answers the same cookie from a second app process on the same database", async () => {
     const browser = await signedIn("viewer");
     const cookie = browser.cookie(SESSION_COOKIE)!;
@@ -807,7 +1469,7 @@ Deno.test("hides developer diagnostics when APP_ENV is unset", async () => {
   const { code, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
     args: [
       "eval",
-      'Deno.env.delete("APP_ENV"); const { loader } = await import("./routes/main.ts"); console.log(JSON.stringify(loader({ request: new Request("http://127.0.0.1/") })));',
+      'Deno.env.delete("APP_ENV"); const { loader } = await import("./routes/main.ts"); const { RouterContextProvider } = await import("react-router"); console.log(JSON.stringify(loader({ request: new Request("http://127.0.0.1/"), context: new RouterContextProvider() })));',
     ],
     cwd: import.meta.dirname,
     env: {
@@ -825,7 +1487,12 @@ Deno.test("hides developer diagnostics when APP_ENV is unset", async () => {
   }).output();
   assertEquals(code, 0, new TextDecoder().decode(stderr));
   assertEquals(JSON.parse(new TextDecoder().decode(stdout)), {
-    hasSession: false,
+    session: {
+      isAuthenticated: false,
+      user: null,
+      sessionExpiresIn: null,
+      logoutUrl: null,
+    },
     accountUrl: `http://127.0.0.1:1/security?return_to=${
       encodeURIComponent("http://127.0.0.1:1/projects")
     }`,

@@ -1,5 +1,11 @@
 /** Exercises the runnable demo as a fork, including sign-in and database isolation. */
-import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertFalse,
+  assertMatch,
+  assertStringIncludes,
+} from "@std/assert";
 import { deadline } from "@std/async";
 import { afterAll, beforeAll, describe, it } from "@std/testing/bdd";
 import { Client } from "pg";
@@ -76,9 +82,10 @@ async function withDemo(
   const config = JSON.parse(
     Deno.readTextFileSync(new URL("./deno.json", import.meta.url)),
   );
-  const command = /^(?:DENO_SERVE_ADDRESS=(\S+) )?deno (.+)$/.exec(
-    config.tasks.demo.command,
-  );
+  const command = /^OTEL_DENO=false (?:DENO_SERVE_ADDRESS=(\S+) )?deno (.+)$/
+    .exec(
+      config.tasks.demo.command,
+    );
   assert(
     command,
     "The demo task must be a Deno command with an optional listener override.",
@@ -181,7 +188,8 @@ describe("the portal demo", () => {
       const listing = await browser.api(origin, "/documents");
       assertEquals(listing.status, 200);
       assertEquals(
-        listing.body.documents.map((document: { id: string }) => document.id),
+        listing.body.documents.map((document: { id: string }) => document.id)
+          .sort(),
         ["apollo-brief", "apollo-invoice", "borealis-brief"],
       );
       assert(
@@ -217,7 +225,8 @@ describe("the portal demo", () => {
         const listing = await browser.api(origin, "/documents");
         assertEquals(listing.status, 200);
         assertEquals(
-          listing.body.documents.map((document: { id: string }) => document.id),
+          listing.body.documents.map((document: { id: string }) => document.id)
+            .sort(),
           ids,
         );
         for (const document of listing.body.documents) {
@@ -294,35 +303,73 @@ describe("the portal demo", () => {
   });
 });
 
-Deno.test("rejects unsafe demo database names and unknown personas before connecting", async () => {
-  for (const name of ["", "a".repeat(59), "界".repeat(20)]) {
-    const result = await new Deno.Command(Deno.execPath(), {
-      args: ["run", "-P=demo", "demo.ts", "--reset"],
-      cwd: import.meta.dirname,
-      env: {
-        DATABASE_URL: `postgres://nobody@127.0.0.1:9/${
-          encodeURIComponent(name)
-        }`,
-      },
-      stdout: "null",
-      stderr: "piped",
-    }).output();
-    assertEquals(result.code, 1);
-    assertStringIncludes(
-      new TextDecoder().decode(result.stderr),
-      "1 to 58 UTF-8 bytes",
-    );
-  }
-  const result = await new Deno.Command(Deno.execPath(), {
-    args: ["run", "-P=demo", "demo.ts", "unknown", "--reset"],
+const REFUSAL_DEADLINE_MS = 30_000;
+
+async function runDemoToExit(
+  args: string[],
+  databaseUrl: string,
+): Promise<{ code: number; stderr: string }> {
+  const signal = AbortSignal.timeout(REFUSAL_DEADLINE_MS);
+  const { code, stderr } = await new Deno.Command(Deno.execPath(), {
+    args: ["run", "-P=demo", "demo.ts", ...args],
     cwd: import.meta.dirname,
-    env: { DATABASE_URL: "postgres://nobody@127.0.0.1:9/demo" },
+    env: { DATABASE_URL: databaseUrl, OTEL_DENO: "false" },
+    stdin: "null",
     stdout: "null",
     stderr: "piped",
+    signal,
   }).output();
-  assertEquals(result.code, 1);
-  assertStringIncludes(
-    new TextDecoder().decode(result.stderr),
-    "Usage: deno task demo",
+  assertFalse(
+    signal.aborted,
+    `demo.ts ${args.join(" ")} did not exit within ${REFUSAL_DEADLINE_MS} ms`,
   );
+  return { code, stderr: new TextDecoder().decode(stderr) };
+}
+
+Deno.test("rejects unsafe demo database names and unknown personas before connecting", async () => {
+  for (const name of ["", "a".repeat(59), "界".repeat(20)]) {
+    const result = await runDemoToExit(
+      ["--reset"],
+      `postgres://nobody@127.0.0.1:9/${encodeURIComponent(name)}`,
+    );
+    assertEquals(result.code, 1);
+    assertStringIncludes(result.stderr, "1 to 58 UTF-8 bytes");
+  }
+  const result = await runDemoToExit(
+    ["unknown", "--reset"],
+    "postgres://nobody@127.0.0.1:9/demo",
+  );
+  assertEquals(result.code, 1);
+  assertStringIncludes(result.stderr, "Usage: deno task demo");
+});
+
+Deno.test("exits nonzero without hanging when Postgres accepts the connection and never answers", async () => {
+  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const held: Deno.Conn[] = [];
+  const accepting = (async () => {
+    try {
+      for await (const connection of listener) held.push(connection);
+    } catch (error) {
+      if (!(error instanceof Deno.errors.BadResource)) throw error;
+    }
+  })();
+  try {
+    const result = await runDemoToExit(
+      ["--reset"],
+      `postgres://nobody@127.0.0.1:${listener.addr.port}/demo`,
+    );
+    assertEquals(result.code, 1);
+    assertStringIncludes(result.stderr, "Cannot reach Postgres at");
+  } finally {
+    listener.close();
+    await accepting;
+    for (const connection of held) connection.close();
+  }
+});
+
+Deno.test("the demo task runs without telemetry export, whose flush at exit can hold the process open", async () => {
+  const { tasks } = JSON.parse(
+    await Deno.readTextFile(new URL("./deno.json", import.meta.url)),
+  );
+  assertMatch(tasks.demo.command, /^OTEL_DENO=false /);
 });
