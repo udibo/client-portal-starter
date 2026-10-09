@@ -70,12 +70,10 @@ export default function Main(
     <AppContext.Provider value={loaderData}>
       <OAuth2Provider
         client={browserClient}
-        initialState={loaderData.hasSession
-          ? undefined
-          : { isAuthenticated: false, isLoading: false, user: null }}
+        initialState={loaderData.session}
       >
         <LiveRegion>
-          <Layout hasSession={loaderData.hasSession}>
+          <Layout hasSession={loaderData.session.isAuthenticated}>
             <Outlet />
           </Layout>
         </LiveRegion>
@@ -92,7 +90,7 @@ export function ErrorBoundary(
 ) {
   if (error instanceof HttpError && error.status === 404) {
     return (
-      <Layout hasSession={loaderData?.hasSession}>
+      <Layout hasSession={loaderData?.session.isAuthenticated}>
         <PageNotFound />
       </Layout>
     );

@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useApiClient } from "@/components/api-context.ts";
+import { type ApiClient, useApiClient } from "@/components/api-context.ts";
+import type { ApiAnswer } from "@/api-client.ts";
+
+/** How a resource is fetched; defaults to one call of its path. */
+export type Load = (
+  callApi: ApiClient["callApi"],
+  path: string,
+) => Promise<ApiAnswer>;
+
+const loadPath: Load = (callApi, path) => callApi(path);
 
 export interface Resource<T> {
   data: T | null;
@@ -9,10 +18,15 @@ export interface Resource<T> {
   reload: () => Promise<void>;
 }
 
-/** Loads an app resource and ignores responses superseded by navigation or retries. */
+/**
+ * Loads an app resource and ignores responses superseded by navigation or
+ * retries. Pass `load` only as a module-level function: a new one on every
+ * render reloads on every render.
+ */
 export function useResource<T>(
   path: string | null,
   failure: string,
+  load: Load = loadPath,
 ): Resource<T> {
   const { callApi } = useApiClient();
   const [state, setState] = useState<Omit<Resource<T>, "reload">>({
@@ -30,7 +44,7 @@ export function useResource<T>(
     }
     setState({ data: null, loading: true, error: null, status: null });
     try {
-      const result = await callApi(path);
+      const result = await load(callApi, path);
       if (generation.current !== current) return;
       setState(
         result.status === 200
@@ -52,7 +66,7 @@ export function useResource<T>(
         setState({ data: null, loading: false, error: failure, status: null });
       }
     }
-  }, [path, failure, callApi]);
+  }, [path, failure, callApi, load]);
   useEffect(() => {
     void reload();
     return () => {

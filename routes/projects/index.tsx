@@ -1,14 +1,20 @@
 import { Link as RouterLink } from "react-router";
 import { pageTitle, SUPPORT_EMAIL } from "@/brand.ts";
-import { groupByProject, type ListingBody } from "@/components/documents.ts";
+import {
+  groupByProject,
+  LISTING_PATH,
+  type ListingBody,
+  loadEveryPage,
+} from "@/components/documents.ts";
 import { ResourceState } from "@/components/resource-state.tsx";
 import { useResource } from "@/components/use-resource.ts";
 import { EmptyState, Link, PageHeader } from "@/components/ui.tsx";
 
 export default function Projects() {
   const listing = useResource<ListingBody>(
-    "/api/documents",
+    LISTING_PATH,
     "Could not load your projects.",
+    loadEveryPage,
   );
   const projects = groupByProject(listing.data?.documents ?? []);
   return (

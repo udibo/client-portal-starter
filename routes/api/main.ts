@@ -11,11 +11,15 @@
  * README walks through what that buys:
  *
  * - `GET /documents` asks **one question per level of the hierarchy**, not one
- *   per row: a batched question over the candidate document ids and a second
- *   over their projects' ids. It reports the number of requests it actually
- *   made rather than the number it was written to make, so the claim is
- *   checkable from outside. The candidates come from this app's own workspace,
- *   because the tenant holds no list of what exists.
+ *   per row: for each hundred of the page's candidate documents, one batched
+ *   question over their ids and a second over their projects' ids, at most
+ *   four in flight at once. It reports the number of
+ *   requests it actually made rather than the number it was written to make,
+ *   so the claim is checkable from outside. The candidates come from this
+ *   app's own workspace, a page at a time, because the tenant holds no list of
+ *   what exists. A page holds the candidates the caller may read, so it can be
+ *   short or empty with more to follow, and its `nextCursor` is sealed: it can
+ *   stop at a document the caller may not see.
  * - `GET /documents/:documentId` and `PATCH /documents/:documentId` ask about
  *   the document **and** its project and union the two answers. Neither level
  *   implies the other in the tenant's model, and this app is the only place
@@ -29,9 +33,10 @@
  *   over the tenant. Conflating a customer permission with an authority is the
  *   mistake this template exists to teach against, so it must not appear in
  *   the template's own copy.
- * - A document the caller holds no read on answers `404`, exactly as an
- *   unknown id does, so the pair cannot be used to learn which ids exist. The
- *   revise refusal is a `403` instead, because a caller who already holds read
+ * - A document the caller holds no read on answers `404` with the same body
+ *   as an unknown id, so the response cannot be used to learn which ids exist;
+ *   the two still differ in timing, by the tenant questions. The revise
+ *   refusal is a `403` instead, because a caller who already holds read
  *   knows the document exists and the status tells them nothing new.
  * - Every route refuses a credential with no person behind it, before asking
  *   the tenant an authorization question. What identifies one is the shape of
@@ -52,13 +57,15 @@ import { type Context, Hono } from "hono";
 
 import type { HonoResourceServerVariables } from "@udibo/oauth2/hono/resource-server";
 
+import { SESSION_SECRETS } from "@/config.ts";
 import {
   type Document,
   documents,
   findDocument,
-  projects,
+  projectNames,
   reviseDocument,
 } from "@/data/workspace.ts";
+import { ListingCursors } from "@/listing-cursor.ts";
 import {
   bff,
   resourceServer,
@@ -66,6 +73,9 @@ import {
   type TenantUser,
 } from "@/oauth2/server.ts";
 import {
+  type BatchedAnswers,
+  CANDIDATES_PER_QUESTION,
+  type CandidateSet,
   checkResource,
   checkResources,
   type PermissionAnswers,
@@ -79,6 +89,11 @@ const READ = "documents:read";
 const REVISE = "documents:write";
 const SHARE = "documents:share";
 const PORTAL_PERMISSIONS = [READ, REVISE, SHARE];
+
+const DEFAULT_PAGE = 100;
+const LARGEST_PAGE = 500;
+
+const cursors = new ListingCursors(SESSION_SECRETS[0]);
 
 type ApiEnv = {
   Variables: HonoResourceServerVariables<TenantClient, TenantUser>;
@@ -158,34 +173,88 @@ function noSuchDocument(c: Context<ApiEnv>): Response {
   return c.json({ error: "not_found", detail: "No such document." }, 404);
 }
 
-async function projectNames(): Promise<Map<string, string>> {
-  return new Map(
-    (await projects()).map((project) => [project.id, project.name]),
-  );
+function pageSize(requested: string | undefined): number | null {
+  if (requested === undefined) return DEFAULT_PAGE;
+  if (!/^[1-9][0-9]*$/.test(requested)) return null;
+  const size = Number(requested);
+  return size <= LARGEST_PAGE ? size : null;
+}
+
+/**
+ * The questions for a page: per hundred candidate documents, one about them and
+ * one about their own projects. Asking about the page's projects all at once
+ * would make the question count depend on how many projects the documents the
+ * caller cannot see belong to.
+ */
+function questionsFor(candidates: Document[]): CandidateSet[] {
+  const sets: CandidateSet[] = [];
+  for (
+    let from = 0;
+    from < candidates.length;
+    from += CANDIDATES_PER_QUESTION
+  ) {
+    const window = candidates.slice(from, from + CANDIDATES_PER_QUESTION);
+    sets.push(
+      { type: DOCUMENT_TYPE, ids: window.map((document) => document.id) },
+      {
+        type: PROJECT_TYPE,
+        ids: [...new Set(window.map((document) => document.projectId))],
+      },
+    );
+  }
+  return sets;
+}
+
+function merged(parts: BatchedAnswers[]): BatchedAnswers {
+  return {
+    answers: new Map(parts.flatMap((part) => [...part.answers])),
+    questions: parts.reduce((sum, part) => sum + part.questions, 0),
+  };
+}
+
+function invalidRequest(c: Context<ApiEnv>, detail: string): Response {
+  return c.json({ error: "invalid_request", detail }, 400);
 }
 
 app.get("/documents", async (c) => {
-  const [candidates, names] = await Promise.all([
-    documents(),
-    projectNames(),
-  ]);
+  const limit = pageSize(c.req.query("limit"));
+  if (limit === null) {
+    return invalidRequest(
+      c,
+      `limit is a whole number from 1 to ${LARGEST_PAGE}.`,
+    );
+  }
+  const cursor = c.req.query("cursor");
+  const after = cursor === undefined
+    ? undefined
+    : await cursors.open(person(c).id, cursor);
+  if (after === null) {
+    return invalidRequest(
+      c,
+      "That cursor is not from this listing. Start again without it.",
+    );
+  }
+
+  const page = await documents({
+    orderKey: await cursors.orderKey,
+    after,
+    limit,
+  });
+  const candidates = page.documents;
   const projectIds = [
     ...new Set(candidates.map((document) => document.projectId)),
   ];
-  const [onDocuments, onProjects] = await Promise.all([
-    checkResources(
-      authorization(c),
-      DOCUMENT_TYPE,
-      candidates.map((document) => document.id),
-      PORTAL_PERMISSIONS,
-    ),
-    checkResources(
-      authorization(c),
-      PROJECT_TYPE,
-      projectIds,
-      PORTAL_PERMISSIONS,
-    ),
+  const questions = questionsFor(candidates);
+  const [names, answered] = await Promise.all([
+    projectNames(projectIds),
+    checkResources(authorization(c), questions, PORTAL_PERMISSIONS),
   ]);
+  const onDocuments = merged(
+    answered.filter((_, set) => questions[set].type === DOCUMENT_TYPE),
+  );
+  const onProjects = merged(
+    answered.filter((_, set) => questions[set].type === PROJECT_TYPE),
+  );
 
   const visible = candidates
     .map((document) => ({
@@ -210,6 +279,9 @@ app.get("/documents", async (c) => {
     levelsAsked: [DOCUMENT_TYPE, PROJECT_TYPE],
     questionsAsked: onDocuments.questions + onProjects.questions,
     decidedBy: "POST /api/check/batch",
+    nextCursor: page.next === undefined
+      ? null
+      : await cursors.seal(person(c).id, page.next),
   });
 });
 
@@ -227,7 +299,9 @@ app.get("/documents/:documentId", async (c) => {
       body: document.body,
       updatedAt: document.updatedAt,
       projectId: document.projectId,
-      projectName: (await projectNames()).get(document.projectId) ?? null,
+      projectName: (await projectNames([document.projectId])).get(
+        document.projectId,
+      ) ?? null,
     },
     readableVia: readableVia(decision),
     canRevise: holds(decision, REVISE),

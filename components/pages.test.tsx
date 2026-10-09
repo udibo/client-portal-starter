@@ -35,6 +35,7 @@ import EditDocument, {
 import { ErrorBoundary } from "@/routes/main.tsx";
 import { AppShell } from "./app-shell.tsx";
 import { HttpError } from "@udibo/juniper";
+import { SIGNED_OUT } from "@udibo/oauth2/client";
 import { OAuth2Provider } from "@udibo/oauth2/react";
 import { browserClient } from "@/oauth2/browser-client.ts";
 
@@ -492,7 +493,7 @@ describe("the project pages", () => {
     const first = Promise.withResolvers<ApiAnswer>();
     let calls = 0;
     const result = mount(<Projects />, (path) => {
-      assertEquals(path, "/api/documents");
+      assertEquals(path, "/api/documents?limit=500");
       return ++calls === 1 ? first.promise : ok(listing());
     });
     try {
@@ -533,6 +534,101 @@ describe("the project pages", () => {
     assertEquals(card.getAttribute("href"), "/projects/apollo");
     assert(card.textContent?.includes("2 documents"));
     assertEquals(screen.getAllByRole("listitem").length, 1);
+  });
+
+  function pages(
+    ...answers: ApiAnswer[]
+  ): { callApi: ApiClient["callApi"]; paths: string[] } {
+    const paths: string[] = [];
+    return {
+      paths,
+      callApi: (path) => {
+        paths.push(path);
+        return Promise.resolve(answers[paths.length - 1]);
+      },
+    };
+  }
+
+  it("follows the listing's cursor across short and empty pages to its last page", async () => {
+    const listingPages = pages(
+      { status: 200, body: { ...listing(BRIEF), nextCursor: "first" } },
+      { status: 200, body: { ...listing(), nextCursor: "a/b+c" } },
+      { status: 200, body: { ...listing(INVOICE), nextCursor: null } },
+    );
+    mount(<Projects />, listingPages.callApi);
+    const card = await screen.findByRole("link", { name: /Apollo rebrand/ });
+    assert(card.textContent?.includes("2 documents"));
+    assertEquals(listingPages.paths, [
+      "/api/documents?limit=500",
+      "/api/documents?limit=500&cursor=first",
+      "/api/documents?limit=500&cursor=a%2Fb%2Bc",
+    ]);
+  });
+
+  const BOREALIS = {
+    ...BRIEF,
+    id: "borealis-brief",
+    title: "Borealis rollout plan",
+    projectId: "borealis",
+    projectName: "Borealis rollout",
+  };
+
+  it("lists projects by name, whatever order the pages came in", async () => {
+    mount(
+      <Projects />,
+      pages(
+        { status: 200, body: { ...listing(BOREALIS), nextCursor: "first" } },
+        { status: 200, body: { ...listing(INVOICE, BRIEF), nextCursor: null } },
+      ).callApi,
+    );
+    await screen.findByRole("link", { name: /Apollo rebrand/ });
+    assertEquals(
+      screen.getAllByRole("heading", { level: 2 }).map((heading) =>
+        heading.textContent
+      ),
+      ["Apollo rebrand", "Borealis rollout"],
+    );
+  });
+
+  it("lists a project's documents by title, whatever order the pages came in", async () => {
+    mount(
+      <ProjectView projectId="apollo" />,
+      pages(
+        { status: 200, body: { ...listing(INVOICE), nextCursor: "first" } },
+        { status: 200, body: { ...listing(BRIEF), nextCursor: null } },
+      ).callApi,
+    );
+    await screen.findByRole("heading", { name: "Apollo rebrand", level: 1 });
+    const brief = screen.getByRole("link", { name: /Apollo creative brief/ });
+    const invoice = screen.getByRole("link", { name: /Apollo invoice 001/ });
+    assert(
+      brief.compareDocumentPosition(invoice) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      "the brief is listed before the invoice",
+    );
+  });
+
+  it("finds a project whose documents are all on a later page", async () => {
+    const listingPages = pages(
+      { status: 200, body: { ...listing(), nextCursor: "first" } },
+      { status: 200, body: { ...listing(INVOICE), nextCursor: null } },
+    );
+    mount(<ProjectView projectId="apollo" />, listingPages.callApi);
+    await screen.findByRole("heading", { name: "Apollo rebrand", level: 1 });
+    assertEquals(screen.getAllByText("View only").length, 1);
+  });
+
+  it("shows the error state, not a partial listing, when a later page fails", async () => {
+    const listingPages = pages(
+      { status: 200, body: { ...listing(BRIEF), nextCursor: "first" } },
+      { status: 502, body: { error: "bad_gateway" } },
+    );
+    mount(<Projects />, listingPages.callApi);
+    await screen.findByRole("button", { name: "Retry" });
+    assertFalse(screen.queryByRole("link", { name: /Apollo rebrand/ }));
+    assertFalse(
+      screen.queryByRole("heading", { name: "No projects shared yet" }),
+    );
   });
 
   it("lists a project's documents with product-focused access labels", async () => {
@@ -623,7 +719,16 @@ describe("product copy", () => {
     it(`${name} explains no authorization, even in development`, async () => {
       const result = mount(
         <AppContext.Provider
-          value={{ hasSession: true, accountUrl: "", isDevelopment: true }}
+          value={{
+            session: {
+              isAuthenticated: true,
+              user: { sub: "viewer" },
+              sessionExpiresIn: null,
+              logoutUrl: null,
+            },
+            accountUrl: "",
+            isDevelopment: true,
+          }}
         >
           {page}
         </AppContext.Provider>,
@@ -667,7 +772,7 @@ describe("the error boundary", () => {
       <ErrorBoundary
         {...({
           error,
-          loaderData: { hasSession: false, accountUrl: "", isDevelopment },
+          loaderData: { session: SIGNED_OUT, accountUrl: "", isDevelopment },
           resetErrorBoundary: () => {},
           params: {},
         } as unknown as Parameters<typeof ErrorBoundary>[0])}

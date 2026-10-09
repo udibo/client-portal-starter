@@ -1,7 +1,11 @@
 import type { AnyParams, RouteProps } from "@udibo/juniper";
 import { pageTitle } from "@/brand.ts";
 import { DocumentList } from "@/components/document-list.tsx";
-import type { ListingBody } from "@/components/documents.ts";
+import {
+  LISTING_PATH,
+  type ListingBody,
+  loadEveryPage,
+} from "@/components/documents.ts";
 import { NotFound } from "@/components/not-found.tsx";
 import { ResourceState } from "@/components/resource-state.tsx";
 import { useResource } from "@/components/use-resource.ts";
@@ -9,8 +13,9 @@ import { Breadcrumb, PageHeader } from "@/components/ui.tsx";
 
 export function ProjectView({ projectId }: { projectId: string }) {
   const listing = useResource<ListingBody>(
-    "/api/documents",
+    LISTING_PATH,
     "Could not load this project.",
+    loadEveryPage,
   );
   const documents =
     listing.data?.documents.filter((document) =>

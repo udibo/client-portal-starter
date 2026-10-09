@@ -4,6 +4,61 @@ A client portal for sharing project documents with your customers. It includes
 sign-in, a Postgres workspace, and separate read and edit access for each
 document. Built with [Juniper](https://github.com/udibo/juniper) on Deno.
 
+![The signed-in Projects page, as `deno task demo` serves it: two project cards, Apollo rebrand and Borealis rollout, each with its document count, under a header with the signed-in person's name.](docs/screenshot.png)
+
+## What you get
+
+- **A demo that needs no account.** `deno task demo` runs the portal against a
+  stand-in identity tenant on your machine, with four people: agency staff, a
+  member of a client company, a person given one document, and a person given
+  nothing.
+- **Sign-in on your tenant's hosted pages.** Sign-up, passwords, two-factor and
+  social sign-in happen there, so this portal renders no credential form. The
+  session lives on the server, encrypted in this portal's Postgres behind an
+  HttpOnly cookie. It survives a restart, and signing out ends it. A signed-in
+  page renders signed in before JavaScript runs (see
+  [`docs/why.md`](docs/why.md#product-pages)).
+- **Access decided by your tenant, one document at a time.** You give someone a
+  role on one document, or on a whole project. The portal asks your tenant about
+  both and combines the answers, because only this portal records which project
+  a document belongs to.
+- **Reading and editing kept separate.** The same person can read a document and
+  be refused an edit. A document they cannot read answers `404`, the same as one
+  that does not exist.
+- **A whole client company at once.** Give an organization a role on a project,
+  and every accepted member can read it, including people who join later. You
+  can narrow it to members who hold one organization role.
+- **One question per level, not per row.** The document list pages through your
+  documents, 100 by default and up to 500 at a time. For each hundred documents
+  it considers, it asks your tenant two questions, one about the documents and
+  one about their projects, and reports how many requests it made. A page can
+  come back short, or empty with more to follow (see
+  [`docs/why.md`](docs/why.md#pages-and-why-one-can-come-back-short)).
+- **Pages to build on.** A public landing page, Projects, a project's documents
+  labelled "Can edit" or "View only", and a document page with an editor only
+  for people who may revise it. They come with loading, empty, error and retry
+  states and a theme that follows the visitor's light or dark setting. Your
+  product name, tagline and support address live in `brand.ts`, your mark in
+  `components/logo.tsx`, and your colors in `main.css`.
+- **Two deploy paths.** A Dockerfile that runs as an unprivileged user with a
+  health check, and the steps for Deno Deploy. A missing setting stops the app
+  at startup.
+- **Tested.** `deno task test` runs this portal's own suite against a stand-in
+  identity tenant and throwaway Postgres databases, with Docker and no account.
+  This repository's GitHub Actions workflow runs `deno task check`,
+  `deno task build` and `deno task test` on every push to `main` and every pull
+  request; the runs are at
+  [github.com/udibo/client-portal-starter/actions](https://github.com/udibo/client-portal-starter/actions).
+  Upstream, where the starter is developed, its access checks are also
+  mutation-tested: each listed check is broken on purpose, and the build fails
+  unless a named test catches the break.
+
+Not here yet: sharing. The portal asks your tenant who may read and edit, and
+writes no role assignment itself, so it has no Share action and no "shared with"
+panel. Someone gets access in your tenant's dashboard (**Access control →
+Resources**), or through your own backend calling `POST /api/resource-grants`
+with an application credential.
+
 ## Try it locally
 
 You need Deno and Docker. No hosted account or client credentials are needed:
@@ -42,7 +97,10 @@ demo files using [FORK.md](FORK.md).
 
 ## Run it against your tenant
 
-You need a Udibo Identity tenant. In the dashboard (`/identity/{tenantId}`):
+You need a Udibo Identity tenant. [udibo.com](https://www.udibo.com) shows
+whether sign-up is open and how to get an account. Until you have one, the demo
+above runs on your machine. Once you do, in the dashboard
+(`/identity/{tenantId}`):
 
 1. **Developers → Applications → Create application**: type first-party,
    confidential, grants `authorization_code` + `refresh_token`, redirect URI
@@ -162,11 +220,14 @@ Each project lists its documents with an access label, "Can edit" or "View
 only"; a document page says whether it was shared with you directly or through
 its project, and offers Edit only when you may revise it. Grant somebody
 `portal-viewer` on one document of a two-document project and watch the sibling
-stay invisible. The API behind these pages also reports whether the caller may
-widen access (`canShare`) and which level answered; "answered at the document
-level" is not proof that a document grant exists — a tenant-wide role unions
-into the same answer, which is why step 3 says to assign none of these
-tenant-wide. [docs/why.md](docs/why.md) explains the model.
+stay invisible. The API behind these pages answers a page at a time, and a page
+can come back short or empty with more to follow
+([docs/why.md](docs/why.md#pages-and-why-one-can-come-back-short) says why). It
+also reports whether the caller may widen access (`canShare`) and which level
+answered; "answered at the document level" is not proof that a document grant
+exists — a tenant-wide role unions into the same answer, which is why step 3
+says to assign none of these tenant-wide. [docs/why.md](docs/why.md) explains
+the model.
 
 ### One organization per client
 
@@ -193,12 +254,35 @@ tenant-wide role to a client. The app treats both the same way — it asks the
 tenant about the document and its project and shows what comes back — so the
 difference lives entirely in what you granted where.
 
+## Telemetry
+
+`.env` turns on Deno's built-in
+[OpenTelemetry](https://docs.deno.com/runtime/fundamentals/open_telemetry/)
+export (`OTEL_DENO=true`). It sends traces, metrics and logs over OTLP/HTTP to
+the `OTEL_EXPORTER_OTLP_ENDPOINT` it sets, `http://localhost:4318`. This starter
+bundles no collector, so nothing receives them until you run one. To see them
+locally, start Grafana's all-in-one collector, then open Grafana at
+<http://localhost:3000>:
+
+```bash
+docker run -p 3000:3000 -p 4317:4317 -p 4318:4318 grafana/otel-lgtm:0.8.1
+```
+
+Set `OTEL_DENO=false` in `.env.local` to turn it off. `deno task demo` always
+runs with it off.
+
 ## Deploy it
 
 Two paths, documented. Both take their configuration from the environment and
 apply migrations as a release step, before the new version serves traffic.
 Register the production origin's `{APP_ORIGIN}/auth/callback` redirect URI on
 your tenant's application first.
+
+`serve:prod` reads no env file, so production takes every `OTEL_*` value from
+its environment, not from `.env`. The image sets `OTEL_DENO=true`: add
+`-e OTEL_EXPORTER_OTLP_ENDPOINT=<your collector's OTLP/HTTP URL>` to receive the
+telemetry, or `-e OTEL_DENO=false` to export none. On Deno Deploy, set the same
+variables in the app's environment, or leave `OTEL_DENO` unset.
 
 ### With Docker
 
