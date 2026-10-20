@@ -1,138 +1,94 @@
-# client-portal
+# Client portal starter
 
-A client portal for sharing project documents with your customers. It includes
-sign-in, a Postgres workspace, and separate read and edit access for each
-document. Built with [Juniper](https://github.com/udibo/juniper) on Deno.
-
-![The signed-in Projects page, as `deno task demo` serves it: two project cards, Apollo rebrand and Borealis rollout, each with its document count, under a header with the signed-in person's name.](docs/screenshot.png)
+A client portal for sharing project documents with your customers, on React
+Router, Hono and Postgres, signing people in through your Udibo Identity tenant.
+Each document has its own read and edit access, decided by your tenant one
+document at a time. Connect your tenant, then replace the sample workspace with
+your own data.
 
 ## What you get
 
-- **A demo that needs no account.** `deno task demo` runs the portal against a
-  stand-in identity tenant on your machine, with four people: agency staff, a
-  member of a client company, a person given one document, and a person given
-  nothing.
 - **Sign-in on your tenant's hosted pages.** Sign-up, passwords, two-factor and
   social sign-in happen there, so this portal renders no credential form. The
-  session lives on the server, encrypted in this portal's Postgres behind an
-  HttpOnly cookie. It survives a restart, and signing out ends it. A signed-in
-  page renders signed in before JavaScript runs (see
-  [`docs/why.md`](docs/why.md#product-pages)).
+  session lives on the server, sealed in this portal's Postgres behind an
+  HttpOnly cookie, and tokens never reach the browser. It survives a restart,
+  every instance on the database honours the same cookie, and signing out ends
+  it. A signed-in page renders signed in before JavaScript runs.
 - **Access decided by your tenant, one document at a time.** You give someone a
   role on one document, or on a whole project. The portal asks your tenant about
-  both and combines the answers, because only this portal records which project
-  a document belongs to.
+  both and accepts either, because only this portal records which project a
+  document belongs to.
 - **Reading and editing kept separate.** The same person can read a document and
   be refused an edit. A document they cannot read answers `404`, the same as one
-  that does not exist.
+  that does not exist, and its page looks the same too.
 - **A whole client company at once.** Give an organization a role on a project,
   and every accepted member can read it, including people who join later. You
   can narrow it to members who hold one organization role.
 - **One question per level, not per row.** The document list pages through your
   documents, 100 by default and up to 500 at a time. For each hundred documents
-  it considers, it asks your tenant two questions, one about the documents and
-  one about their projects, and reports how many requests it made. A page can
-  come back short, or empty with more to follow (see
-  [`docs/why.md`](docs/why.md#pages-and-why-one-can-come-back-short)).
+  it considers, it asks your tenant two questions (`POST /api/check/batch`), one
+  about the documents and one about their projects, at most four at once, and
+  reports how many requests it made. A page holds only what the caller may read,
+  so it can come back short, or empty with more to follow; its cursor is sealed
+  and bound to the person, because it can stop at a document they cannot see.
 - **Pages to build on.** A public landing page, Projects, a project's documents
-  labelled "Can edit" or "View only", and a document page with an editor only
-  for people who may revise it. They come with loading, empty, error and retry
-  states and a theme that follows the visitor's light or dark setting. Your
-  product name, tagline and support address live in `brand.ts`, your mark in
-  `components/logo.tsx`, and your colors in `main.css`.
-- **Two deploy paths.** A Dockerfile that runs as an unprivileged user with a
-  health check, and the steps for Deno Deploy. A missing setting stops the app
-  at startup.
-- **Tested.** `deno task test` runs this portal's own suite against a stand-in
-  identity tenant and throwaway Postgres databases, with Docker and no account.
-  This repository's GitHub Actions workflow runs `deno task check`,
-  `deno task build` and `deno task test` on every push to `main` and every pull
-  request; the runs are at
-  [github.com/udibo/client-portal-starter/actions](https://github.com/udibo/client-portal-starter/actions).
-  Upstream, where the starter is developed, its access checks are also
-  mutation-tested: each listed check is broken on purpose, and the build fails
-  unless a named test catches the break.
+  labelled "Can edit" or "View only", a document page saying whether it was
+  shared directly or through its project, and an editor only for people who may
+  revise it. They come with empty, error and retry states, light and dark
+  themes, and forms that work without JavaScript.
 
 Not here yet: sharing. The portal asks your tenant who may read and edit, and
-writes no role assignment itself, so it has no Share action and no "shared with"
-panel. Someone gets access in your tenant's dashboard (**Access control →
-Resources**), or through your own backend calling `POST /api/resource-grants`
-with an application credential.
+writes no grant itself, so it has no Share action. Someone gets access in your
+tenant's dashboard (**Access control → Resources**), or through your own backend
+calling `POST /api/resource-grants` with an application credential (below).
+`GET /api/documents` reports `canShare`, from `documents:share`, so you can
+decide whom to offer that option once you build it; the permission is yours and
+does not itself authorize writing a grant.
 
-## Try it locally
+## What you need
 
-You need Deno and Docker. No hosted account or client credentials are needed:
+- Node.js 26 and pnpm.
+- A Postgres database. The official `postgres` container image runs one
+  locally; `.env.example` points at `postgres:postgres@localhost:5432`.
+- A Udibo Identity tenant. [udibo.com](https://www.udibo.com) shows how to get
+  one.
 
-```bash
-deno install
-docker compose up -d
-deno task demo
-```
+## Set up your tenant
 
-Open the printed URL and choose **Sign in**. The default person is Ada. Stop the
-demo and restart with another name to see how access changes:
+In your tenant's dashboard (`/identity/{tenantId}`):
 
-```bash
-deno task demo carol
-```
-
-| Person  | What you can try                                                                                              |
-| ------- | ------------------------------------------------------------------------------------------------------------- |
-| `ada`   | Agency staff: read and revise all three documents.                                                            |
-| `carol` | Acme client: read Apollo's two documents through her organization; Borealis is hidden and editing is refused. |
-| `dan`   | Direct recipient: read only the Apollo creative brief; its sibling and Borealis are hidden.                   |
-| `eve`   | No shares: an empty workspace, with no document accessible by guessing its address.                           |
-
-Revisions persist across restarts. `deno task demo --reset` recreates and seeds
-only the `<DATABASE_URL database>_demo` database; the configured database is
-untouched. Identity changes reset with the local stand-in tenant. Both listeners
-bind only to loopback on available ports. To use another local Postgres, set
-`DATABASE_URL` in an untracked `.env.local`.
-
-The demo supports the sign-in and access checks this portal uses. Hosted account
-pages and email are unavailable locally. The portal shows each person what was
-shared with them and whether they may edit it; who can see a document is decided
-on your tenant, not in the app. Once you connect your own tenant, delete the
-demo files using [FORK.md](FORK.md).
-
-## Run it against your tenant
-
-You need a Udibo Identity tenant. [udibo.com](https://www.udibo.com) shows
-whether sign-up is open and how to get an account. Until you have one, the demo
-above runs on your machine. Once you do, in the dashboard
-(`/identity/{tenantId}`):
-
-1. **Developers → Applications → Create application**: type first-party,
-   confidential, grants `authorization_code` + `refresh_token`, redirect URI
-   `{your app origin}/auth/callback` (for local development, environment
-   `development` and `http://localhost:8009/auth/callback`). Create a client
-   secret and keep both values.
+1. **Developers → Applications → Create application**: first-party,
+   confidential, grants `authorization_code` and `refresh_token`, opaque access
+   tokens, redirect URI `{APP_ORIGIN}/auth/callback` (locally,
+   `http://localhost:8009/auth/callback` with environment `development`).
+   Create a client secret and keep both values.
 2. **Access control → Permissions**: register `documents:read`,
    `documents:write` and `documents:share`.
-3. **Access control → Roles**: create three tenant-wide roles — `portal-viewer`
-   (`documents:read`), `portal-editor` (read + write), `portal-owner` (read +
-   write + share). These are the per-resource vocabulary. Assign none of them
-   tenant-wide: a tenant-wide assignment counts on every resource, which is the
-   opposite of what a portal wants. To place grants through the API, **copy each
-   role's id out of its page** — the grant body below names a role by id, not by
-   slug.
+3. **Access control → Roles**: create three roles: `portal-viewer`
+   (`documents:read`), `portal-editor` (read and write) and `portal-owner`
+   (read, write and share). Assign none of them tenant-wide to a client: a
+   tenant-wide assignment counts on every document. To place grants through the
+   API, copy each role's id from its page; a grant names a role by id.
 4. **Access control → Resources**: register the resource types `document` and
-   `project`. You never register individual documents — a grant against
-   `{ type, id }` creates the record on first use, and the `id` is whatever your
-   own system calls it.
+   `project`. You never register single documents: a grant on
+   `{ type, id }` creates the record on first use, and the `id` is whatever
+   your own data calls it.
 
-Then place the grants. In the dashboard, open **Access control → Resources**,
-pick the type, enter the resource's id under **Open a resource by id**, and use
-**Grant role**: it takes a user by email, username or id, or an organization by
-slug or id, plus which of its members hold the grant.
+Then place grants. In the dashboard, open **Access control → Resources**, pick
+the type, enter the id under **Open a resource by id**, and use **Grant role**:
+it takes a person by email, username or id, or an organization by slug or id,
+plus which of its members hold the grant. With the sample workspace, try:
 
-Your application can place the same grants itself. On your tenant's own origin,
-`POST /api/resource-grants` accepts the client-credentials token of one of your
-applications, once a tenant owner or administrator has assigned that application
-`resource_grants.write` and the token carries `identity:organizations:write`. An
-end user's token is refused. The
-[permissions guide](https://www.udibo.com/docs/identity/permissions) covers
-assigning that permission. This template places no grants itself; the body is:
+- `portal-editor` for a person on `document` / `apollo-brief`;
+- `portal-owner` for your own account on `project` / `apollo`, which reaches
+  both Apollo documents because this portal asks about the project too;
+- `portal-viewer` for a client organization on `document` / `borealis-brief`.
+
+Your own backend can place the same grants. On your tenant's host,
+`POST /api/resource-grants` accepts the `client_credentials` token of one of
+your applications once a tenant owner or administrator has assigned it
+`resource_grants.write` and the token carries `identity:organizations:write`.
+A person's token is refused.
 
 ```
 POST https://<your-tenant-id>.udibo.com/api/resource-grants
@@ -141,223 +97,143 @@ POST https://<your-tenant-id>.udibo.com/api/resource-grants
   "resource": { "type": "document", "id": "apollo-brief" } }
 ```
 
-In the API body both ids are uuids the dashboard shows you; a slug is refused.
-Place three to see the whole template:
-
-- `portal-editor` for a person on `document` / `apollo-brief`.
-- `portal-owner` for your own account on `project` / `apollo` — the grant the
-  inheritance section is about.
-- One whose subject is a whole client company, which is the cross-organization
-  case:
+For an organization, name it as the subject. Without `subject.role` every
+accepted member holds the grant; with `"role": "admin"` only the members whose
+membership satisfies `admin` do:
 
 ```
-{ "subject": { "type": "organization", "id": "<organization uuid>" },
+{ "subject": { "type": "organization", "id": "<organization uuid>", "role": "admin" },
   "roleId": "<the portal-viewer role's uuid>",
   "resource": { "type": "document", "id": "borealis-brief" } }
 ```
 
-Omit `subject.role` and every accepted member of that organization holds the
-grant. Add `"role": "admin"` inside `subject` and only the members whose
-membership satisfies `admin` do — the userset grant, which this template's suite
-drives both ways.
-
-Then start a database, create the tables, and write the demonstration workspace.
-`compose.yaml` runs Postgres locally, and `DATABASE_URL` in `.env` already
-points at it; to use another Postgres, set `DATABASE_URL` instead:
-
-```bash
-docker compose up -d
-```
-
-```bash
-deno task db:migrate && deno task db:seed
-```
-
-Create an untracked `.env.local` file with your tenant configuration:
-
-```dotenv
-UDIBO_ISSUER=https://<your-tenant-id>.udibo.com
-UDIBO_CLIENT_ID=<application id>
-UDIBO_CLIENT_SECRET=<client secret>
-SESSION_SECRET=<session secret>
-```
-
-`SESSION_SECRET` is yours to generate — at least 32 bytes of real entropy, for
-example:
-
-```bash
-deno eval "console.log(btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))))"
-```
-
-It encrypts the signed-in sessions this app keeps in its database, tokens
-included. To rotate it without signing everyone out, set
-`SESSION_SECRET=<new secret>,<old secret>`: new sessions use the first entry,
-existing ones still open under the second, and after 14 days — the session
-lifetime — every session sealed under the old one has expired and you can drop
-it. [docs/why.md](docs/why.md#sessions-that-survive-a-restart) says why sessions
-live in the database.
-
-Keep secrets in `.env.local`; `.env` contains only local development defaults.
-The development, migration and seed tasks load both files, with `.env.local`
-taking precedence. Environment variables you already exported take precedence
-over both files. `.env.local` is excluded from Git and the container image.
-
-Then start the app at `http://localhost:8009`:
-
-```bash
-deno task dev
-```
-
-`APP_ORIGIN` and `DATABASE_URL` are set in `.env` for local development.
-`APP_ORIGIN` must be the origin your redirect URI is registered under;
-`DATABASE_URL` is the Postgres this app keeps its own projects, documents and
-signed-in sessions in, never anything of your tenant's. All six values are read
-at startup, so a missing one fails the boot rather than the first request that
-needed it.
-
-Sign in and Projects shows one card per project you were granted something on.
-Each project lists its documents with an access label, "Can edit" or "View
-only"; a document page says whether it was shared with you directly or through
-its project, and offers Edit only when you may revise it. Grant somebody
-`portal-viewer` on one document of a two-document project and watch the sibling
-stay invisible. The API behind these pages answers a page at a time, and a page
-can come back short or empty with more to follow
-([docs/why.md](docs/why.md#pages-and-why-one-can-come-back-short) says why). It
-also reports whether the caller may widen access (`canShare`) and which level
-answered; "answered at the document level" is not proof that a document grant
-exists — a tenant-wide role unions into the same answer, which is why step 3
-says to assign none of these tenant-wide. [docs/why.md](docs/why.md) explains
-the model.
-
 ### One organization per client
 
-Make one organization on your tenant for each client company, and grant it the
-project. Every accepted member of that organization then reads the project, and
-a person who joins the client later needs no grant of their own: invite them to
-the organization and they see what it sees. A grant to a person is for the
-exception — an outside reviewer, an accountant who needs one invoice — and it
-stays with that person when they change employers. The demo shows both: `carol`
-reads Apollo because Acme holds the project, and `dan` reads one document
-because he holds it himself.
+Make one organization on your tenant for each client company and grant it the
+project. Every accepted member reads it, and someone who joins the client later
+needs no grant of their own. A grant to a person is for the exception, such as
+an outside reviewer; it stays with that person if they change employers. Your
+own staff hold a tenant-wide role such as `portal-editor`, which counts on every
+document; keep them out of your clients' organizations, and give no client a
+tenant-wide role.
 
-Inviting someone to an organization happens on your tenant, not in this app: in
-the dashboard, or through the organization API with your application's own
-credential. This app never writes a grant or a membership.
-
-### Your team vs your clients
-
-Your own staff hold a tenant-wide role such as `portal-editor`, which counts on
-every document; that is what `ada` shows in the demo. A client's organization
-holds grants on the projects it is engaged on and nothing else. Keep the two
-apart: put none of your staff in a client's organization, and assign no
-tenant-wide role to a client. The app treats both the same way — it asks the
-tenant about the document and its project and shows what comes back — so the
-difference lives entirely in what you granted where.
-
-## Telemetry
-
-`.env` turns on Deno's built-in
-[OpenTelemetry](https://docs.deno.com/runtime/fundamentals/open_telemetry/)
-export (`OTEL_DENO=true`). It sends traces, metrics and logs over OTLP/HTTP to
-the `OTEL_EXPORTER_OTLP_ENDPOINT` it sets, `http://localhost:4318`. This starter
-bundles no collector, so nothing receives them until you run one. To see them
-locally, start Grafana's all-in-one collector, then open Grafana at
-<http://localhost:3000>:
+## Run it
 
 ```bash
-docker run -p 3000:3000 -p 4317:4317 -p 4318:4318 grafana/otel-lgtm:0.8.1
+pnpm install --frozen-lockfile
+cp .env.example .env    # then fill it in
+pnpm db:migrate
+pnpm db:seed            # optional: the sample workspace the grants above name
+pnpm dev                # http://localhost:8009
 ```
 
-Set `OTEL_DENO=false` in `.env.local` to turn it off. `deno task demo` always
-runs with it off.
+| Variable              | Value                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `UDIBO_ISSUER`        | Your tenant's issuer origin, `https://<tenant-id>.udibo.com`                                                  |
+| `APP_ORIGIN`          | This app's origin; its registered callback is `{APP_ORIGIN}/auth/callback`                                    |
+| `UDIBO_CLIENT_ID`     | The application's client ID                                                                                   |
+| `UDIBO_CLIENT_SECRET` | Its client secret                                                                                             |
+| `DATABASE_URL`        | The Postgres this app keeps its projects, documents and sessions in, never your tenant's                      |
+| `SESSION_SECRET`      | At least 32 bytes of entropy that seals sessions, sign-ins in progress and page cursors; `new,old` rotates it |
+| `PORT`                | Optional. Where the server listens; `8009` by default                                                         |
+
+Every required value is checked at startup, and a missing one stops the boot
+with its name. Generate a session secret with
+`node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`.
+To rotate it without signing everyone out, set `SESSION_SECRET=<new>,<old>`:
+new sessions use the first, existing ones still open under the second, and after
+14 days (the session lifetime) you can drop the old one. The document list's
+order and cursors follow the first entry, so a rotation reshuffles the order and
+a half-read list starts again.
+
+A sign-in in progress (between **Sign in** and your tenant's redirect back)
+is kept in an encrypted cookie in the browser, not on the server: any
+instance with the same `SESSION_SECRET` finishes a sign-in another one
+started, a deploy mid sign-in loses none, and a browser holds at most three
+at once. Its key comes from the first entry, so a sign-in started before a
+rotation and finished after it fails and the person signs in again. While
+instances with the old and the new first entry serve at once, as in a rolling
+deploy, a sign-in that starts on one and finishes on another fails on every
+retry until every instance has the new order.
+
+When several instances refresh one session's tokens at the same moment,
+`server/session-store.ts` lets one of them refresh under a Postgres advisory
+lock and hands the others its result, so the session's refresh token is spent
+once. A request that waits longer than `refreshLockWaitMs` (5 seconds) for
+another instance's refresh answers `502` and keeps the session; the next
+request retries.
+
+Each refresh in flight holds one database connection for as long as it waits
+plus the token exchange: up to 5 seconds of waiting, and up to about 30
+seconds of exchange when the tenant's discovery document is not cached yet.
+Refreshes hold at most half the pool, so the rest stays free for the
+refreshes' own reads and writes and for every other request. The pool opens
+at most 10 connections per instance (the `pg` default), so 5 sessions refresh
+at once and the next waits its turn within the same 5 seconds before it
+answers `502`. If you expect more, pass a larger `max` to the pool in
+`server/db/client.ts`, within what your Postgres allows across every instance.
+A query that finds every connection busy fails after 10 seconds instead of
+waiting forever; `connect`'s `connectionTimeoutMs` in the same file sets that.
+
+Sign in and Projects shows one card per project you can read something in. A
+project lists its documents with "Can edit" or "View only"; a document page
+offers Edit only when you may revise it. Grant somebody `portal-viewer` on one
+document of a two-document project and watch the other stay hidden.
 
 ## Deploy it
 
-Two paths, documented. Both take their configuration from the environment and
-apply migrations as a release step, before the new version serves traffic.
+Any host that runs Node 26 and reaches Postgres works:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+DATABASE_URL=<postgres url> pnpm db:migrate   # a release step, before traffic
+node build/server/index.js                     # with the variables above set
+```
+
 Register the production origin's `{APP_ORIGIN}/auth/callback` redirect URI on
-your tenant's application first.
+your tenant first. `/healthz` answers `ok` without contacting your tenant or
+database. Cookies are `Secure` whenever `APP_ORIGIN` is `https`. An unexpected
+error answers a bare `500` and is logged on the server, never shown. No route
+reads a request body past 1 MiB (the body limit in `server/app.ts`): a larger
+one answers `413` before any session, token or action reads it. Raise it if
+your documents run longer.
 
-`serve:prod` reads no env file, so production takes every `OTEL_*` value from
-its environment, not from `.env`. The image sets `OTEL_DENO=true`: add
-`-e OTEL_EXPORTER_OTLP_ENDPOINT=<your collector's OTLP/HTTP URL>` to receive the
-telemetry, or `-e OTEL_DENO=false` to export none. On Deno Deploy, set the same
-variables in the app's environment, or leave `OTEL_DENO` unset.
-
-### With Docker
-
-The `Dockerfile` builds an image that serves on port 8009:
+## Test it
 
 ```bash
-docker build -t client-portal .
+pnpm test
 ```
 
-Apply migrations against the production database, then start it:
+The server tests create a throwaway `test_<hex>` schema in the Postgres
+`TEST_DATABASE_URL` (else `DATABASE_URL`) names, apply the migrations, and drop
+it afterwards; the page tests need nothing. `pnpm check` runs the linter, the
+formatter check and the type checker.
 
-```bash
-docker run --rm -e DATABASE_URL=<postgres url> client-portal deno task db:migrate
-```
+## Make it yours
 
-For the demonstration workspace only, write it the same way:
-
-```bash
-docker run --rm -e DATABASE_URL=<postgres url> client-portal deno task db:seed
-```
-
-```bash
-docker run -p 8009:8009 \
-  -e APP_ENV=production \
-  -e APP_ORIGIN=https://app.example.com \
-  -e UDIBO_ISSUER=https://<your-tenant-id>.udibo.com \
-  -e UDIBO_CLIENT_ID=<application id> \
-  -e UDIBO_CLIENT_SECRET=<client secret> \
-  -e SESSION_SECRET=<session secret> \
-  -e DATABASE_URL=<postgres url> \
-  client-portal
-```
-
-The image runs as the unprivileged `deno` user. Its health check calls
-`/healthz`, which returns `ok` without contacting your tenant or database. The
-image sets production mode and runs `serve:prod`'s command, which loads no env
-files; `.dockerignore` keeps both `.env` and `.env.local` out of the image.
-Missing required values fail at startup, and unexpected server error details
-stay out of browser responses. The build caches every dependency, and the
-container starts with `--cached-only`, so it boots without network access to a
-package registry. A dependency the build did not cache fails the boot and names
-the module.
-
-### With Deno Deploy
-
-1. Create an app in your Deno Deploy organization and set the seven values above
-   in its environment. `DATABASE_URL` must be a Postgres that Deno Deploy can
-   reach. Set `APP_ENV=production` explicitly; use `deno task serve:prod` as the
-   runtime command.
-2. Build for production:
-
-   ```bash
-   deno task build:prod
-   ```
-
-3. Remove `public/build` from `.gitignore` in the environment you deploy from.
-   The build output is generated, and the Deploy CLI uploads what `.gitignore`
-   does not exclude, so without this the app deploys with no client bundle.
-4. Apply migrations:
-
-   ```bash
-   DATABASE_URL=<postgres url> deno task db:migrate
-   ```
-
-5. Deploy:
-
-   ```bash
-   deno run -A jsr:@deno/deploy@0.0.9904 --org <your org> --app <your app> --prod
-   ```
-
-## Next
-
-- [`docs/why.md`](docs/why.md) — why it is built this way: why nothing reads the
-  `permissions` claim, why inheritance is yours, and how the product pages
-  relate to the API. Read it before you change the parts it covers; delete it
-  whenever you like.
-- [`FORK.md`](FORK.md) — making it yours: what to rename, what to delete, and
-  what to keep.
+- `app/brand.ts` holds the product name, tagline and support address;
+  `app/components/logo.tsx` and `public/favicon.svg` the mark; `app/app.css` the
+  colours.
+- `server/db/schema.ts` holds the tables. Replace `projects` and `documents`
+  with yours, keep an id of your choosing on every row an access question
+  names, and run `pnpm db:generate` for a migration. drizzle-kit writes a
+  foreign key against `"public"`; drop that qualifier, as
+  `server/db/migrations/20261012025805_initial/migration.sql` does, if your `DATABASE_URL` sets a
+  `search_path`. Delete `server/db/seed.ts` once you have real data.
+- `server/api.ts` is where access is decided. Keep its per-document questions,
+  its identical answer for a hidden and a missing document, and their tests
+  when you change it. A page guard does not protect the API.
+- `server/session-store.ts` and the `sessions` table go together; nothing in
+  them is specific to documents.
+- `pnpm-workspace.yaml` refuses any dependency version published less than
+  three days ago, `@udibo/oauth2` included: when you raise a version, pick a
+  release at least that old, then commit the updated `pnpm-lock.yaml`.
+  On `@udibo/oauth2` 0.15.0, a browser's own call to `/api` with the session
+  cookie answers `500` under `pnpm dev`; 0.15.1 and later fix it, so take one
+  once the gate allows. The built server is unaffected either way
+  (`server/index.ts` sets `overrideGlobalObjects`).
+- Delete `LICENSE`, or replace it with your own if you plan to open-source
+  your project. This starter is MIT-0, so you owe Udibo no attribution, and a
+  private project needs no license file: without one, your code stays all
+  rights reserved.

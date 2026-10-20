@@ -1,0 +1,154 @@
+import { setTimeout as delay } from "node:timers/promises";
+
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  CANDIDATES_PER_QUESTION,
+  QUESTIONS_IN_FLIGHT,
+  TenantApiError,
+  createTenantApi,
+} from "./tenant-api.ts";
+
+const ISSUER = "http://tenant.localhost:1";
+
+interface Asked {
+  url: string;
+  authorization: string | null;
+  body: { permissions: string[]; resource: { type: string; id?: string; ids?: string[] } };
+}
+
+/** A tenant that answers `documents:read` true for the ids in `readable`, recording each question. */
+function stubTenant(options: { readable?: string[]; holdMs?: number; refuse?: number } = {}) {
+  const asked: Asked[] = [];
+  const flight = { now: 0, peak: 0 };
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as Asked["body"];
+    const position = asked.push({
+      url: input instanceof Request ? input.url : input.toString(),
+      authorization: new Headers(init?.headers).get("authorization"),
+      body,
+    });
+    flight.peak = Math.max(flight.peak, ++flight.now);
+    try {
+      if (options.holdMs) await delay(options.holdMs);
+      if (position === options.refuse) {
+        return new Response("refused", { status: 503 });
+      }
+      const holds = (id: string) =>
+        Object.fromEntries(
+          body.permissions.map((permission) => [
+            permission,
+            permission === "documents:read" && (options.readable ?? []).includes(id),
+          ]),
+        );
+      const results = body.resource.ids
+        ? Object.fromEntries(body.resource.ids.map((id) => [id, holds(id)]))
+        : holds(body.resource.id ?? "");
+      return Response.json({ results });
+    } finally {
+      flight.now--;
+    }
+  });
+  return { asked, flight };
+}
+
+const ids = (count: number, prefix = "doc") =>
+  Array.from({ length: count }, (_, index) => `${prefix}-${index}`);
+
+describe("createTenantApi", () => {
+  it("asks about one resource on the tenant's own host with the caller's own token", async () => {
+    const { asked } = stubTenant({ readable: ["apollo-brief"] });
+    const answers = await createTenantApi(ISSUER).check(
+      "Bearer person",
+      { type: "document", id: "apollo-brief" },
+      ["documents:read", "documents:write"],
+    );
+    expect(answers).toEqual({ "documents:read": true, "documents:write": false });
+    expect(asked).toEqual([
+      {
+        url: `${ISSUER}/api/check`,
+        authorization: "Bearer person",
+        body: {
+          permissions: ["documents:read", "documents:write"],
+          resource: { type: "document", id: "apollo-brief" },
+        },
+      },
+    ]);
+  });
+
+  it("splits each set into questions of at most 100 candidates, answering every id and counting the questions", async () => {
+    const { asked } = stubTenant({ readable: ["doc-0", "doc-150", "doc-250", "p-0"] });
+    const [documents, projects] = await createTenantApi(ISSUER).checkMany(
+      "Bearer person",
+      [
+        { type: "document", ids: ids(251) },
+        { type: "project", ids: ids(3, "p") },
+      ],
+      ["documents:read"],
+    );
+    expect(CANDIDATES_PER_QUESTION).toBe(100);
+    expect(
+      asked.map(({ url, body }) => [url, body.resource.type, body.resource.ids?.length]),
+    ).toEqual([
+      [`${ISSUER}/api/check/batch`, "document", 100],
+      [`${ISSUER}/api/check/batch`, "document", 100],
+      [`${ISSUER}/api/check/batch`, "document", 51],
+      [`${ISSUER}/api/check/batch`, "project", 3],
+    ]);
+    expect(documents?.questions).toBe(3);
+    expect(documents?.answers.size).toBe(251);
+    expect(
+      [...(documents?.answers ?? [])]
+        .filter(([, answer]) => answer["documents:read"])
+        .map(([id]) => id),
+    ).toEqual(["doc-0", "doc-150", "doc-250"]);
+    expect(projects).toEqual({
+      answers: new Map([
+        ["p-0", { "documents:read": true }],
+        ["p-1", { "documents:read": false }],
+        ["p-2", { "documents:read": false }],
+      ]),
+      questions: 1,
+    });
+  });
+
+  it("keeps at most four questions in flight, and more than one", async () => {
+    const { asked, flight } = stubTenant({ holdMs: 20 });
+    await createTenantApi(ISSUER).checkMany(
+      "Bearer person",
+      [{ type: "document", ids: ids(1000) }],
+      ["documents:read"],
+    );
+    expect(asked).toHaveLength(10);
+    expect(QUESTIONS_IN_FLIGHT).toBe(4);
+    expect(flight.peak).toBe(4);
+  });
+
+  it("answers an id the tenant left out as holding nothing, and asks nothing for no candidates", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ results: {} }));
+    const [answered] = await createTenantApi(ISSUER).checkMany(
+      "Bearer person",
+      [{ type: "document", ids: ["missing"] }],
+      ["documents:read"],
+    );
+    expect(answered?.answers.get("missing")).toEqual({});
+    const { asked } = stubTenant();
+    expect(await createTenantApi(ISSUER).checkMany("Bearer person", [], ["x"])).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
+  it("throws a TenantApiError naming the question the tenant refused, single or batched", async () => {
+    stubTenant({ refuse: 1 });
+    await expect(
+      createTenantApi(ISSUER).check("Bearer person", { type: "document", id: "a" }, ["x"]),
+    ).rejects.toEqual(new TenantApiError("POST /api/check", 503));
+    stubTenant({ refuse: 3, holdMs: 5 });
+    const refused = createTenantApi(ISSUER).checkMany(
+      "Bearer person",
+      [{ type: "document", ids: ids(500) }],
+      ["documents:read"],
+    );
+    await expect(refused).rejects.toBeInstanceOf(TenantApiError);
+    await expect(refused).rejects.toThrow("POST /api/check/batch answered 503");
+  });
+});
