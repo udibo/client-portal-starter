@@ -61,7 +61,9 @@ In your tenant's dashboard (`/identity/{tenantId}`):
    confidential, grants `authorization_code` and `refresh_token`, opaque access
    tokens, redirect URI `{APP_ORIGIN}/auth/callback` (locally,
    `http://localhost:8009/auth/callback` with environment `development`).
-   Create a client secret and keep both values.
+   Under **Organization at sign-in**, choose **Use the session's
+   organization** (_One organization per client_ says why). Create a client
+   secret and keep both values.
 2. **Access control → Permissions**: register `documents:read`,
    `documents:write` and `documents:share`.
 3. **Access control → Roles**: create three roles: `portal-viewer`
@@ -116,6 +118,20 @@ an outside reviewer; it stays with that person if they change employers. Your
 own staff hold a tenant-wide role such as `portal-editor`, which counts on every
 document; keep them out of your clients' organizations, and give no client a
 tenant-wide role.
+
+With that setting, this portal's sign-in does not show your tenant's
+organization picker. An organization grant reaches every accepted member
+whichever organization their token acts in, and the portal reads nothing else
+from that organization, so
+asking a client's member to choose one would change nothing they see. That is
+why the application uses **Use the session's organization**. Left on the
+default, **Remember last used**, someone in one client organization would be
+asked once to choose between it and Personal, and the portal would show them
+the same documents either way. If you add a feature that reads the token's
+organization, switch to **Remember last used**; turn **Allow personal use** off
+only if nobody outside a client organization, such as your staff or an outside
+reviewer, signs in here, since without it a person in no organization cannot
+sign in.
 
 ## Run it
 
