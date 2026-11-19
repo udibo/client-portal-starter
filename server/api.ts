@@ -39,7 +39,7 @@ import type { Context } from "hono";
 import type { Document, WorkspaceStore } from "./data/workspace.ts";
 import type { ListingCursors } from "./listing-cursor.ts";
 import type { Auth, ProtectedEnv, TenantUser } from "./oauth2.ts";
-import { CANDIDATES_PER_QUESTION, TenantApiError } from "./tenant-api.ts";
+import { CANDIDATES_PER_QUESTION, TenantApiError, TenantCheckRefusedError } from "./tenant-api.ts";
 import type { BatchedAnswers, CandidateSet, PermissionAnswers, TenantApi } from "./tenant-api.ts";
 
 /** What {@linkcode createApi} needs. */
@@ -137,6 +137,16 @@ export function createApi(deps: ApiDependencies): Hono<ProtectedEnv> {
   });
 
   app.onError((error, c) => {
+    if (error instanceof TenantCheckRefusedError) {
+      if (error.retryAfter !== undefined) c.header("Retry-After", error.retryAfter);
+      return c.json(
+        {
+          error: "permission_check_refused",
+          detail: "The permission check is temporarily refused; try again after Retry-After.",
+        },
+        429,
+      );
+    }
     if (error instanceof TenantApiError) {
       return c.json({ error: "bad_gateway", detail: error.message }, 502);
     }

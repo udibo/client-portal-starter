@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Form, Link, redirect } from "react-router";
 
 import { pageTitle } from "../brand.ts";
-import { LoadError } from "../components/load-error.tsx";
+import { LoadError, rateLimitedMessage } from "../components/load-error.tsx";
 import { Breadcrumb } from "../components/portal.tsx";
 import { Notice, PageHeader, SubmitButton, useFocusFirstInvalid } from "../components/ui.tsx";
 import { callApi, expectOk } from "../lib/api.server.ts";
@@ -58,6 +58,7 @@ export async function action({
   if (answer.status === 403) {
     return { draft, error: "You can view this document but not edit it any more." };
   }
+  if (answer.status === 429) return { draft, error: rateLimitedMessage(answer.retryAfter) };
   if (answer.status === 401 || answer.status === 404) expectOk(request, answer);
   return { draft, error: "Could not save your changes. Please try again." };
 }

@@ -1,14 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 
-import { connect } from "../db/client.ts";
+import { createTestSchema, type TestSchema } from "../../test/database.ts";
+import { connect, type Database } from "../db/client.ts";
 import { documents, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
-import { workspaceStore } from "./workspace.ts";
+import { workspaceStore, type WorkspaceStore } from "./workspace.ts";
 
-const db = connect(inject("templateDatabaseUrl"));
-const workspace = workspaceStore(db);
+let schema: TestSchema;
+let db: Database;
+let workspace: WorkspaceStore;
 const run = randomUUID().slice(0, 8);
 const project = `project-${run}`;
 const ids = ["a", "b", "c", "d", "e"].map((letter) => `${run}-${letter}`);
@@ -19,6 +21,9 @@ function positionOf(orderKey: string, id: string): string {
 }
 
 beforeAll(async () => {
+  schema = await createTestSchema(inject("templateDatabaseUrl"));
+  db = connect(schema.url);
+  workspace = workspaceStore(db);
   await db.insert(projects).values({ id: project, name: "Paging" });
   await db
     .insert(documents)
@@ -26,7 +31,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await db.$client.end();
+  try {
+    await db?.$client.end();
+  } finally {
+    await schema?.drop();
+  }
 });
 
 /** Every page of the workspace, restricted to this file's documents. */
@@ -66,6 +75,9 @@ describe("workspaceStore", () => {
   it("names a next position only when more documents follow the page", async () => {
     const everything = await workspace.page({ orderKey: ORDER_KEY, limit: 500 });
     expect(everything.next).toBeUndefined();
+    const exact = await workspace.page({ orderKey: ORDER_KEY, limit: everything.documents.length });
+    expect(exact.documents).toEqual(everything.documents);
+    expect(exact.next).toBeUndefined();
     const one = await workspace.page({ orderKey: ORDER_KEY, limit: 1 });
     expect(one.documents).toHaveLength(1);
     expect(one.next).toMatch(/^[0-9a-f]{64}$/);
@@ -99,7 +111,9 @@ describe("workspaceStore", () => {
     expect(await workspace.projectNames([project, "nowhere"])).toEqual(
       new Map([[project, "Paging"]]),
     );
+    using select = vi.spyOn(db, "select");
     expect(await workspace.projectNames([])).toEqual(new Map());
+    expect(select).not.toHaveBeenCalled();
   });
 
   it("refuses a document whose project does not exist, in the schema it migrated into", async () => {

@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { renderPage, routeArgs } from "../../test/render.tsx";
@@ -65,7 +65,19 @@ describe("Document page", () => {
   it("shows the document, its date, how it was shared, and Edit for someone who may revise it", async () => {
     renderPage(DocumentPage, { loaderData: { ...OPENED, saved: false } });
     expect(screen.getByRole("heading", { level: 1, name: "Apollo creative brief" })).toBeVisible();
-    expect(screen.getByText("Can edit")).toBeInTheDocument();
+    expect(screen.getByText("Can edit")).toHaveClass("bg-accent", "text-accent-ink");
+    const trail = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
+    expect(trail.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/projects");
+    expect(trail.getByText("Apollo creative brief")).toHaveAttribute("aria-current", "page");
+    const levels = trail.getAllByRole("listitem");
+    expect(levels.map((level) => level.querySelector("[aria-hidden]")?.textContent)).toEqual([
+      undefined,
+      "/",
+      "/",
+    ]);
+    expect(screen.getByRole("time").parentElement?.textContent).toMatch(
+      /^Updated .+ · Shared directly with you$/,
+    );
     expect(screen.getByText(/Shared directly with you/)).toBeInTheDocument();
     expect(screen.getByText("Oct 1, 2026")).toHaveAttribute("datetime", OPENED.document.updatedAt);
     expect(screen.getByText("Three concepts, one of them safe.")).toBeInTheDocument();
@@ -82,9 +94,24 @@ describe("Document page", () => {
 
   it("labels a document shared through its project as view only, with no Edit", async () => {
     renderPage(DocumentPage, { loaderData: { ...VIEW_ONLY, saved: false } });
-    expect(screen.getByText("View only")).toBeInTheDocument();
+    expect(screen.getByText("View only")).toHaveClass("border-border", "text-ink-muted");
     expect(screen.getByText(/Shared with you through Apollo rebrand/)).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Edit document" })).not.toBeInTheDocument();
+  });
+
+  it("names the project link and share context when the API has no project name", () => {
+    renderPage(DocumentPage, {
+      loaderData: {
+        ...VIEW_ONLY,
+        document: { ...OPENED.document, projectName: null },
+        saved: false,
+      },
+    });
+    expect(screen.getByRole("link", { name: "Project" })).toHaveAttribute(
+      "href",
+      "/projects/apollo",
+    );
+    expect(screen.getByText(/Shared with you through this project/)).toBeVisible();
   });
 
   it("says the changes were saved when it was reached from a save", async () => {
@@ -96,6 +123,24 @@ describe("Document page", () => {
 describe("edit action", () => {
   const path = "/documents/apollo-brief/edit";
   const params = { documentId: "apollo-brief" };
+
+  it("loads the editor through the encoded document API and preserves a missing or ended result on save", async () => {
+    const { context, calls } = routeContext(() => ({ status: 200, body: OPENED }));
+    expect(
+      await editLoader(routeArgs(pageRequest(path), context, { documentId: "team/a" })),
+    ).toEqual(OPENED);
+    expect(calls.map(({ path: called }) => called)).toEqual(["/api/documents/team%2Fa"]);
+    for (const [status, expected] of [
+      [401, { status: 302 }],
+      [404, { init: { status: 404 } }],
+    ] as const) {
+      const failed = routeContext(() => ({ status }));
+      const refusal = await refusalOf(
+        action(routeArgs(formPost(path, { body: "revision" }), failed.context, params)),
+      );
+      expect(refusal).toMatchObject(expected);
+    }
+  });
 
   it("refuses an empty body in the field and sends nothing", async () => {
     const { context, calls } = routeContext(() => ({ status: 200 }));
@@ -131,6 +176,24 @@ describe("edit action", () => {
     );
   });
 
+  it.each([
+    ["30", "Too many requests right now. Try again in 30 seconds."],
+    [undefined, "Too many requests right now. Try again shortly."],
+  ])(
+    "tells a person whose save was refused with 429 to wait (Retry-After %s) and keeps the draft",
+    async (retryAfter, error) => {
+      const { context } = routeContext(() => ({
+        status: 429,
+        body: {},
+        ...(retryAfter === undefined ? {} : { headers: { "retry-after": retryAfter } }),
+      }));
+      expect(await action(routeArgs(formPost(path, { body: "Draft" }), context, params))).toEqual({
+        draft: "Draft",
+        error,
+      });
+    },
+  );
+
   it("shows a document that disappeared as not found", async () => {
     const { context } = routeContext(() => ({ status: 404, body: { error: "not_found" } }));
     const refusal = await refusalOf(
@@ -146,6 +209,13 @@ describe("Edit page", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "Edit Apollo creative brief" }),
     ).toBeVisible();
+    const trail = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
+    expect(trail.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/projects");
+    expect(trail.getByRole("link", { name: "Apollo creative brief" })).toHaveAttribute(
+      "href",
+      "/documents/apollo-brief",
+    );
+    expect(trail.getByText("Edit")).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("textbox", { name: "Document text" })).toHaveValue(
       "Three concepts, one of them safe.",
     );

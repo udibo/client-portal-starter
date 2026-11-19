@@ -1,8 +1,9 @@
 import { screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { renderPage, routeArgs } from "../../test/render.tsx";
 import { pageRequest, routeContext } from "../../test/route-context.ts";
+import { SUPPORT_EMAIL } from "../brand.ts";
 import type { DocumentRow } from "../lib/documents.ts";
 import Project, { loader as projectLoader } from "./project.tsx";
 import Projects, { loader } from "./projects.tsx";
@@ -49,7 +50,7 @@ describe("Projects page", () => {
     });
     const [apollo, borealis] = screen.getAllByRole("listitem");
     expect(apollo).toHaveTextContent("Apollo rebrand2 documents");
-    expect(borealis).toHaveTextContent("Borealis rollout1 document");
+    expect(within(borealis as HTMLElement).getByText("1 document", { exact: true })).toBeVisible();
     expect(within(apollo as HTMLElement).getByRole("link")).toHaveAttribute(
       "href",
       "/projects/apollo",
@@ -61,7 +62,7 @@ describe("Projects page", () => {
     expect(screen.getByRole("heading", { name: "No projects shared yet" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Contact your team" })).toHaveAttribute(
       "href",
-      "mailto:support@example.com",
+      `mailto:${SUPPORT_EMAIL}`,
     );
   });
 });
@@ -85,9 +86,31 @@ describe("project loader", () => {
       expect(refusal, projectId).toMatchObject({ init: { status: 404 } });
     }
   });
+
+  it("labels a project whose document has no project name", async () => {
+    const document = { ...BRIEF, projectName: null };
+    const { context } = listing(document);
+    expect(
+      await projectLoader(
+        routeArgs(pageRequest("/projects/apollo"), context, { projectId: "apollo" }),
+      ),
+    ).toEqual({ name: "Project", documents: [document] });
+  });
 });
 
 describe("Project page", () => {
+  it("keeps breadcrumb entries distinct when a project shares the index page's name", () => {
+    using errors = vi.spyOn(console, "error");
+    renderPage(Project, { loaderData: { name: "Projects", documents: [BRIEF] } });
+    const trail = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
+    expect(trail.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/projects");
+    expect(trail.getAllByRole("listitem")).toHaveLength(2);
+    expect(
+      trail.getAllByText("Projects").find((level) => level.hasAttribute("aria-current")),
+    ).toBeVisible();
+    expect(errors).not.toHaveBeenCalled();
+  });
+
   it("lists each document with whether the person can edit it", async () => {
     renderPage(Project, {
       loaderData: { name: "Apollo rebrand", documents: [BRIEF, INVOICE] },
@@ -101,5 +124,7 @@ describe("Project page", () => {
       "/documents/apollo-brief",
     );
     expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/projects");
+    const trail = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
+    expect(trail.getByText("Apollo rebrand")).toHaveAttribute("aria-current", "page");
   });
 });

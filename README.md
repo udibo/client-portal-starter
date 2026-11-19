@@ -31,6 +31,12 @@ your own data.
   reports how many requests it made. A page holds only what the caller may read,
   so it can come back short, or empty with more to follow; its cursor is sealed
   and bound to the person, because it can stop at a document they cannot see.
+- **A refused question is "not yet", not an error.** If your tenant answers one
+  of those questions with `429`, the portal answers `429` too with the tenant's
+  `Retry-After` and shows nothing. It never retries for you. A rate limit clears
+  after the seconds `Retry-After` names, and a monthly or daily usage limit on
+  hosted checks sets `Retry-After` to the reset itself, so a client should wait
+  that long and not retry in a loop. Any other answer but `200` is still a `502`.
 - **Pages to build on.** A public landing page, Projects, a project's documents
   labelled "Can edit" or "View only", a document page saying whether it was
   shared directly or through its project, and an editor only for people who may
@@ -153,8 +159,9 @@ pnpm dev                # http://localhost:8009
 | `SESSION_SECRET`      | At least 32 bytes of entropy that seals sessions, sign-ins in progress and page cursors; `new,old` rotates it |
 | `PORT`                | Optional. Where the server listens; `8009` by default                                                         |
 
-Every required value is checked at startup, and a missing one stops the boot
-with its name. Generate a session secret with
+Startup lists missing or malformed settings. Use HTTPS for both `APP_ORIGIN`
+and `UDIBO_ISSUER`. Local development also accepts HTTP on `localhost`, its
+subdomains, `127.0.0.1` and `[::1]`. Generate a session secret with
 `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`.
 To rotate it without signing everyone out, set `SESSION_SECRET=<new>,<old>`:
 new sessions use the first, existing ones still open under the second, and after
