@@ -44,8 +44,8 @@ export async function seedDatabase(db: Database): Promise<void> {
     .onConflictDoNothing();
 }
 
-if (import.meta.main) {
-  const url = process.env.DATABASE_URL;
+/** Writes the sample workspace for the command and releases its connection pool on every exit. */
+export async function runSeed(url: string | undefined): Promise<void> {
   if (!url) throw new Error("DATABASE_URL is not set. Copy .env.example to .env (README.md).");
   const db = connect(url);
   try {
@@ -54,4 +54,8 @@ if (import.meta.main) {
   } finally {
     await db.$client.end();
   }
+}
+
+if (import.meta.main) {
+  await runSeed(process.env.DATABASE_URL);
 }

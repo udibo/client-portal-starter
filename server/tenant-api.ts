@@ -45,6 +45,17 @@ export class TenantApiError extends Error {
   }
 }
 
+/** Thrown when the tenant refuses an access question for now (429); the API answers 429 with the same `Retry-After`. */
+export class TenantCheckRefusedError extends TenantApiError {
+  retryAfter: string | undefined;
+  constructor(endpoint: string, retryAfter: string | null) {
+    super(endpoint, 429);
+    this.name = "TenantCheckRefusedError";
+    this.retryAfter =
+      retryAfter !== null && /^[0-9]{1,9}$/.test(retryAfter) ? retryAfter : undefined;
+  }
+}
+
 /**
  * How many candidate ids one batched question carries. The tenant refuses a
  * question naming more, so a longer list is split rather than truncated:
@@ -119,6 +130,9 @@ export function createTenantApi(issuer: string): TenantApi {
     });
     if (!response.ok) {
       await response.body?.cancel();
+      if (response.status === 429) {
+        throw new TenantCheckRefusedError(`POST ${path}`, response.headers.get("retry-after"));
+      }
       throw new TenantApiError(`POST ${path}`, response.status);
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the shape the tenant's check API documents (/docs/identity/permissions)

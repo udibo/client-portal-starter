@@ -2,6 +2,8 @@ import { hkdfSync } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
+import { base64urlEncode, deriveSealKey } from "@udibo/oauth2/crypto";
+
 import { ListingCursors } from "./listing-cursor.ts";
 
 const SECRET = "a-listing-cursor-secret-of-32-bytes-or-more";
@@ -24,6 +26,19 @@ describe("ListingCursors", () => {
   it("opens a cursor for the person it was sealed for, at the position it holds", async () => {
     const cursor = await cursors.seal("ada", POSITION);
     expect(await cursors.open("ada", cursor)).toBe(POSITION);
+  });
+
+  it("resumes a position sealed under the version-one cursor label", async () => {
+    const encoder = new TextEncoder();
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveSealKey(SECRET, "client-portal:listing-cursor:v1");
+    const encrypted = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: nonce, additionalData: encoder.encode("ada") },
+      key,
+      encoder.encode(POSITION),
+    );
+    const saved = base64urlEncode(Buffer.concat([nonce, new Uint8Array(encrypted)]));
+    expect(await cursors.open("ada", saved)).toBe(POSITION);
   });
 
   it("keeps the position out of the cursor, and seals the same position differently each time", async () => {

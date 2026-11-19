@@ -41,6 +41,22 @@ describe("loadEveryDocument", () => {
     expect(LISTING_PATH).toBe("/api/documents?limit=500");
   });
 
+  it("sorts documents without project names before named projects", async () => {
+    const a = row("a", "first", null);
+    const b = row("b", "other", "Bravo");
+    const c = row("c", "third", null);
+    for (const documents of [
+      [b, c, a],
+      [a, b, c],
+    ]) {
+      const { context } = routeContext(() => ({
+        status: 200,
+        body: { documents, nextCursor: null },
+      }));
+      expect(await loadEveryDocument(pageRequest("/projects"), context)).toEqual([a, c, b]);
+    }
+  });
+
   it("stops at a refused later page rather than showing part of the list", async () => {
     const { context } = routeContext(({ path }) =>
       path === LISTING_PATH

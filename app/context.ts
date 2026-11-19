@@ -12,6 +12,8 @@ export interface RequestContext {
   api: (request: Request) => Promise<Response>;
   /** `Set-Cookie` lines the API answered with, copied onto the document response. */
   setCookies: string[];
+  /** The `Retry-After` the API last answered a 429 with, copied onto a 429 document response. */
+  retryAfter?: string;
   /** Where the signed-in person manages their own account, on your tenant's host. */
   accountUrl: string;
 }

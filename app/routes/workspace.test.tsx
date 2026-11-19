@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { errorResponse, routeArgs } from "../../test/render.tsx";
 import { SIGNED_OUT, pageRequest, routeContext } from "../../test/route-context.ts";
+import { APP_NAME, SUPPORT_EMAIL } from "../brand.ts";
 import Home, { SIGN_IN_FAILED, loader as homeLoader } from "./home.tsx";
 import Workspace, { ErrorBoundary, loader } from "./workspace.tsx";
 
@@ -32,6 +33,31 @@ describe("workspace loader", () => {
     });
   });
 
+  it("uses an account label when the session has only a subject", () => {
+    const { context } = routeContext(() => ({ status: 200 }), {
+      session: { isAuthenticated: true, user: { sub: "u1" } },
+    });
+    expect(loader(routeArgs(pageRequest("/projects"), context))).toMatchObject({
+      ended: false,
+      name: "Your account",
+    });
+  });
+
+  it("returns to sign-in when the session has no user profile", () => {
+    const { context } = routeContext(() => ({ status: 200 }), {
+      session: { isAuthenticated: true, user: null },
+    });
+    let redirected: unknown;
+    try {
+      loader(routeArgs(pageRequest("/projects"), context));
+    } catch (error) {
+      redirected = error;
+    }
+    expect(redirected instanceof Response && redirected.headers.get("location")).toBe(
+      "/auth/login?return_to=%2Fprojects",
+    );
+  });
+
   it("sends a visitor with no session to sign in, coming back to the page they asked for", () => {
     const { context } = routeContext(() => ({ status: 200 }), { session: SIGNED_OUT });
     let thrown: unknown;
@@ -56,6 +82,20 @@ describe("workspace loader", () => {
 });
 
 describe("Workspace shell", () => {
+  it("uses the ordinary navigation style for Projects when a document is open", () => {
+    renderAt("/documents/brief", () => (
+      <Workspace
+        {...({
+          loaderData: { ended: false, name: "Ada", accountUrl: "https://t.example/security" },
+        } as unknown as WorkspaceProps)}
+      />
+    ));
+    const projects = screen.getByRole("link", { name: "Projects" });
+    expect(projects).not.toHaveAttribute("aria-current");
+    expect([...projects.classList]).toEqual([
+      ...screen.getByRole("link", { name: "Account" }).classList,
+    ]);
+  });
   it("shows the person's name, the primary navigation, their account and sign-out", async () => {
     renderAt("/projects", () => (
       <Workspace
@@ -79,6 +119,14 @@ describe("Workspace shell", () => {
     expect(screen.getByRole("link", { name: "Sign out" })).toHaveAttribute(
       "href",
       "/auth/logout?return_to=%2F",
+    );
+    expect(screen.getByRole("link", { name: "Contact support" })).toHaveAttribute(
+      "href",
+      `mailto:${SUPPORT_EMAIL}`,
+    );
+    expect(screen.getByRole("link", { name: "Projects" })).toHaveClass(
+      "font-semibold",
+      "rounded-md",
     );
     expect(screen.getByRole("main")).toHaveAttribute("id", "main");
     expect(screen.queryByText("Your session ended")).not.toBeInTheDocument();
@@ -164,6 +212,12 @@ describe("home", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "Your project workspace" }),
     ).toBeInTheDocument();
+    expect(screen.getByText(APP_NAME, { exact: true })).toBeVisible();
+    const contact = screen.getByRole("link", { name: `Email ${SUPPORT_EMAIL}` });
+    expect(contact).toHaveAttribute("href", `mailto:${SUPPORT_EMAIL}`);
+    expect(contact.parentElement?.textContent).toBe(
+      `Need access to ${APP_NAME}? Email ${SUPPORT_EMAIL}`,
+    );
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/auth/login");
     expect(screen.getByText(SIGN_IN_FAILED)).toBeInTheDocument();
   });

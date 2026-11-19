@@ -6,6 +6,7 @@ import {
   CANDIDATES_PER_QUESTION,
   QUESTIONS_IN_FLIGHT,
   TenantApiError,
+  TenantCheckRefusedError,
   createTenantApi,
 } from "./tenant-api.ts";
 
@@ -14,6 +15,8 @@ const ISSUER = "http://tenant.localhost:1";
 interface Asked {
   url: string;
   authorization: string | null;
+  method: string | undefined;
+  contentType: string | null;
   body: { permissions: string[]; resource: { type: string; id?: string; ids?: string[] } };
 }
 
@@ -26,6 +29,8 @@ function stubTenant(options: { readable?: string[]; holdMs?: number; refuse?: nu
     const position = asked.push({
       url: input instanceof Request ? input.url : input.toString(),
       authorization: new Headers(init?.headers).get("authorization"),
+      method: init?.method,
+      contentType: new Headers(init?.headers).get("content-type"),
       body,
     });
     flight.peak = Math.max(flight.peak, ++flight.now);
@@ -68,6 +73,8 @@ describe("createTenantApi", () => {
       {
         url: `${ISSUER}/api/check`,
         authorization: "Bearer person",
+        method: "POST",
+        contentType: "application/json",
         body: {
           permissions: ["documents:read", "documents:write"],
           resource: { type: "document", id: "apollo-brief" },
@@ -151,4 +158,71 @@ describe("createTenantApi", () => {
     await expect(refused).rejects.toBeInstanceOf(TenantApiError);
     await expect(refused).rejects.toThrow("POST /api/check/batch answered 503");
   });
+
+  it("does not schedule another batch after a worker receives a refusal", async () => {
+    const finish = Promise.withResolvers<void>();
+    let requests = 0;
+    vi.stubGlobal("fetch", async () => {
+      requests++;
+      if (requests === 1) return new Response(null, { status: 503 });
+      await finish.promise;
+      return Response.json({ results: {} });
+    });
+    try {
+      const result = createTenantApi(ISSUER).checkMany(
+        "Bearer person",
+        [{ type: "document", ids: ids(600) }],
+        ["read"],
+      );
+      await expect(result).rejects.toMatchObject({
+        name: "TenantApiError",
+        message: "POST /api/check/batch answered 503",
+      });
+      expect(requests).toBe(QUESTIONS_IN_FLIGHT);
+    } finally {
+      finish.resolve();
+      await delay(0);
+    }
+    expect(requests).toBe(QUESTIONS_IN_FLIGHT);
+  });
+
+  it.each([
+    ["60", "60"],
+    ["2592000", "2592000"],
+    [null, undefined],
+    ["Wed, 21 Oct 2026 07:28:00 GMT", undefined],
+    ["-5", undefined],
+    ["1e3", undefined],
+  ])(
+    "throws a TenantCheckRefusedError carrying a whole-seconds Retry-After (%s) when the tenant answers 429, single or batched",
+    async (retryAfter, kept) => {
+      vi.stubGlobal(
+        "fetch",
+        async () =>
+          new Response(null, {
+            status: 429,
+            ...(retryAfter === null ? {} : { headers: { "retry-after": retryAfter } }),
+          }),
+      );
+      const api = createTenantApi(ISSUER);
+      const single = await api
+        .check("Bearer person", { type: "document", id: "a" }, ["x"])
+        .catch((error: unknown) => error);
+      const batched = await api
+        .checkMany("Bearer person", [{ type: "document", ids: ["a"] }], ["x"])
+        .catch((error: unknown) => error);
+      expect(single).toMatchObject({
+        name: "TenantCheckRefusedError",
+        message: "POST /api/check answered 429",
+      });
+      expect(batched).toMatchObject({
+        name: "TenantCheckRefusedError",
+        message: "POST /api/check/batch answered 429",
+      });
+      for (const refused of [single, batched]) {
+        expect(refused).toBeInstanceOf(TenantCheckRefusedError);
+        expect((refused as TenantCheckRefusedError).retryAfter).toBe(kept);
+      }
+    },
+  );
 });
