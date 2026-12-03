@@ -9,9 +9,10 @@ export const LISTING_PATH = "/api/documents?limit=500";
 /**
  * Every document the signed-in person may read, following the listing's
  * cursor to its last page, sorted by project name and then title because the
- * API's order is deliberately meaningless. A page can come back short or empty
- * with more to follow, so only a missing `nextCursor` ends the listing. A
- * refused page stops the whole load, so a page never shows a partial list.
+ * API's order is deliberately meaningless. Only a missing `nextCursor` ends the
+ * listing, since a page can come back short when access changes between the
+ * API's questions. A refused page stops the whole load, so a page never shows a
+ * partial list.
  */
 export async function loadEveryDocument(
   request: Request,

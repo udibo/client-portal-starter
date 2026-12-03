@@ -24,13 +24,17 @@ your own data.
 - **A whole client company at once.** Give an organization a role on a project,
   and every accepted member can read it, including people who join later. You
   can narrow it to members who hold one organization role.
-- **One question per level, not per row.** The document list pages through your
-  documents, 100 by default and up to 500 at a time. For each hundred documents
-  it considers, it asks your tenant two questions (`POST /api/check/batch`), one
-  about the documents and one about their projects, at most four at once, and
-  reports how many requests it made. A page holds only what the caller may read,
-  so it can come back short, or empty with more to follow; its cursor is sealed
-  and bound to the person, because it can stop at a document they cannot see.
+- **One question per level, not per row.** The document list first asks your
+  tenant which documents and which projects the person may read
+  (`POST /api/check/lookup`, one lookup per level), then pages through only the
+  documents whose own id or whose project came back, 100 by default and up to
+  500 at a time. So a page is full while readable documents remain. For each
+  hundred documents on the page it asks two more questions
+  (`POST /api/check/batch`), one about the documents and one about their
+  projects, at most four at once, to say which level admitted the person and
+  whether they may revise or share. It reports how many requests it made of
+  each kind. Its cursor is sealed and bound to the person, because the order is
+  secret.
 - **A refused question is "not yet", not an error.** If your tenant answers one
   of those questions with `429`, the portal answers `429` too with the tenant's
   `Retry-After` and shows nothing. It never retries for you. A rate limit clears

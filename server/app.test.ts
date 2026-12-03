@@ -160,7 +160,7 @@ describe("createServerApp", () => {
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({
       error: "bad_gateway",
-      detail: "POST /api/check/batch answered 503",
+      detail: "POST /api/check/lookup answered 503",
     });
     expect(logged.errors).toEqual([]);
   });
@@ -232,6 +232,21 @@ describe("createServerApp", () => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.pathname === "/api/oauth2/introspect") return Response.json(PERSON);
       expect(new Headers(init?.headers).get("authorization")).toBe(personHeaders.authorization);
+      if (url.pathname === "/api/check/lookup") {
+        const lookup = JSON.parse(await new Response(init?.body).text()) as {
+          permission: string;
+          resource: { type: string };
+        };
+        const prefix = `${lookup.resource.type}/`;
+        return Response.json({
+          tenantWide: grants[`${prefix}*`]?.includes(lookup.permission) ?? false,
+          ids: Object.entries(grants)
+            .filter(([key, held]) => key.startsWith(prefix) && held.includes(lookup.permission))
+            .map(([key]) => key.slice(prefix.length))
+            .filter((id) => id !== "*"),
+          nextCursor: null,
+        });
+      }
       const question = JSON.parse(await new Response(init?.body).text()) as {
         permissions: string[];
         resource: { type: string; ids?: string[]; id: string };
@@ -246,7 +261,9 @@ describe("createServerApp", () => {
         Object.fromEntries(
           question.permissions.map((permission) => [
             permission,
-            grants[`${type}/${key}`]?.includes(permission) ?? false,
+            [...(grants[`${type}/${key}`] ?? []), ...(grants[`${type}/*`] ?? [])].includes(
+              permission,
+            ),
           ]),
         );
       if (url.pathname === "/api/check/batch" && ids) {
@@ -287,7 +304,9 @@ describe("createServerApp", () => {
     expect(body).toEqual({
       documents: expect.arrayContaining([brief, invoice]),
       levelsAsked: ["document", "project"],
+      lookupsAsked: 2,
       questionsAsked: 2,
+      listedBy: "POST /api/check/lookup",
       decidedBy: "POST /api/check/batch",
       nextCursor: null,
     });
@@ -392,6 +411,54 @@ describe("createServerApp", () => {
     }
     expect(cursors).toEqual([expect.any(String), expect.any(String), null]);
     expect(found.sort()).toEqual(["apollo-brief", "apollo-invoice", "borealis-brief"]);
+  });
+
+  it("pages only what the person may read, so one readable document among many is a full first page", async () => {
+    grantAccess({ "document/borealis-brief": ["documents:read"] });
+    const response = await server().app.request(`${ORIGIN}/api/documents?limit=1`, {
+      headers: personHeaders,
+    });
+    const page = await response.json();
+    expect([
+      response.status,
+      page.documents.map((row: { id: string }) => row.id),
+      page.nextCursor,
+    ]).toEqual([200, ["borealis-brief"], null]);
+  });
+
+  it("hides a document the lookup listed when the batched question then refuses it", async () => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.pathname === "/api/oauth2/introspect") return Response.json(PERSON);
+      if (url.pathname === "/api/check/lookup") {
+        return Response.json({ tenantWide: false, ids: ["apollo-brief"], nextCursor: null });
+      }
+      const question = JSON.parse(await new Response(init?.body).text()) as {
+        resource: { ids: string[] };
+      };
+      return Response.json({
+        results: Object.fromEntries(question.resource.ids.map((id) => [id, {}])),
+      });
+    });
+    const page = await (
+      await server().app.request(`${ORIGIN}/api/documents`, { headers: personHeaders })
+    ).json();
+    expect(
+      page.documents,
+      "a grant revoked between the two questions must not show the document",
+    ).toEqual([]);
+  });
+
+  it("lists every document when the person reads them all through a tenant-wide role", async () => {
+    grantAccess({ "document/*": ["documents:read"] });
+    const page = await (
+      await server().app.request(`${ORIGIN}/api/documents`, { headers: personHeaders })
+    ).json();
+    expect(page.documents.map((row: { id: string }) => row.id).sort()).toEqual([
+      "apollo-brief",
+      "apollo-invoice",
+      "borealis-brief",
+    ]);
   });
 
   it.each(["0", "-1", "1.0", "01", "501", "1x", "x1", ""])(

@@ -1,5 +1,5 @@
 /**
- * The two access questions this app asks your tenant, on its own host and with
+ * The access questions this app asks your tenant, on its own host and with
  * the signed-in person's own token. Each answers for that person and nobody
  * else, needs no scope, and is refused to a machine credential by the tenant.
  *
@@ -37,6 +37,17 @@ export interface BatchedAnswers {
   questions: number;
 }
 
+/**
+ * What {@linkcode TenantApi.lookup} found: the ids of one type the caller holds
+ * a permission on through a grant, and whether a tenant-wide role gives it on
+ * every id of the type, with the number of requests the answer took.
+ */
+export interface Lookup {
+  tenantWide: boolean;
+  ids: string[];
+  questions: number;
+}
+
 /** Thrown when the tenant did not answer an access question with a 200; the API answers 502. */
 export class TenantApiError extends Error {
   constructor(endpoint: string, status: number) {
@@ -70,6 +81,9 @@ export const CANDIDATES_PER_QUESTION = 100;
  */
 export const QUESTIONS_IN_FLIGHT = 4;
 
+/** How many ids one lookup request asks for, the most the tenant serves in a page. */
+export const IDS_PER_LOOKUP = 1000;
+
 /** The access questions, bound to one issuer. */
 export interface TenantApi {
   /**
@@ -97,6 +111,15 @@ export interface TenantApi {
     sets: CandidateSet[],
     permissions: string[],
   ): Promise<BatchedAnswers[]>;
+  /**
+   * The reverse question: which ids of `type` the caller holds `permission`
+   * on, following the tenant's pages of {@linkcode IDS_PER_LOOKUP} until the
+   * last. It stops at the first page that reports `tenantWide`, since then
+   * every id qualifies and the list filters nothing.
+   *
+   * @throws {TenantApiError} when the tenant does not answer 200
+   */
+  lookup(authorization: string, type: string, permission: string): Promise<Lookup>;
 }
 
 async function inPool<T>(limit: number, tasks: (() => Promise<T>)[]): Promise<T[]> {
@@ -174,6 +197,24 @@ export function createTenantApi(issuer: string): TenantApi {
         for (const id of ids) target.answers.set(id, results[id] ?? {});
       }
       return batched;
+    },
+    async lookup(authorization, type, permission) {
+      const found: Lookup = { tenantWide: false, ids: [], questions: 0 };
+      let cursor: string | undefined;
+      do {
+        const page = await ask<{ tenantWide?: unknown; ids?: unknown; nextCursor?: unknown }>(
+          "/api/check/lookup",
+          authorization,
+          { permission, resource: { type }, limit: IDS_PER_LOOKUP, cursor },
+        );
+        found.questions++;
+        if (page.tenantWide === true) return { ...found, tenantWide: true };
+        if (Array.isArray(page.ids)) {
+          for (const id of page.ids) if (typeof id === "string") found.ids.push(id);
+        }
+        cursor = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
+      } while (cursor !== undefined);
+      return found;
     },
   };
 }
