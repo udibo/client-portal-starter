@@ -5,7 +5,7 @@
  * @module
  */
 
-import { asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, or, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { documents, projects } from "../db/schema.ts";
@@ -26,6 +26,12 @@ export interface DocumentPage {
   next?: string;
 }
 
+/**
+ * Which documents a listing may show: every one, or those whose own id or
+ * whose project's id the tenant's lookup returned.
+ */
+export type Readable = "all" | { documentIds: string[]; projectIds: string[] };
+
 /** The workspace queries the API runs. */
 export interface WorkspaceStore {
   /** The names of the projects with these ids, keyed by id; an unknown id is absent. */
@@ -37,10 +43,15 @@ export interface WorkspaceStore {
    * exist. Every page hashes every document, which is cheap at thousands of
    * rows; past that, keep an indexed random sort column instead.
    *
-   * Unfiltered on purpose: the caller still owes an access question for every
-   * row before showing one.
+   * Only `readable` documents are paged, so a page is full whenever enough
+   * readable documents follow.
    */
-  page(options: { orderKey: string; after?: string; limit: number }): Promise<DocumentPage>;
+  page(options: {
+    orderKey: string;
+    after?: string;
+    limit: number;
+    readable: Readable;
+  }): Promise<DocumentPage>;
   /** The document with this id, or `undefined`. */
   find(documentId: string): Promise<Document | undefined>;
   /** Replaces a document's body, moves its `updatedAt`, and returns its new state. */
@@ -68,12 +79,29 @@ export function workspaceStore(db: Database): WorkspaceStore {
         .where(inArray(projects.id, ids));
       return new Map(rows.map((row) => [row.id, row.name]));
     },
-    async page({ orderKey, after, limit }) {
+    async page({ orderKey, after, limit, readable }) {
+      if (
+        readable !== "all" &&
+        readable.documentIds.length === 0 &&
+        readable.projectIds.length === 0
+      ) {
+        return { documents: [] };
+      }
       const position = sql<string>`encode(sha256(convert_to(${orderKey} || ${documents.id}, 'UTF8')), 'hex')`;
       const rows = await db
         .select({ document: documents, position })
         .from(documents)
-        .where(after === undefined ? undefined : gt(position, after))
+        .where(
+          and(
+            readable === "all"
+              ? undefined
+              : or(
+                  sql`${documents.id} = ANY(${sql.param(readable.documentIds)}::text[])`,
+                  sql`${documents.projectId} = ANY(${sql.param(readable.projectIds)}::text[])`,
+                ),
+            after === undefined ? undefined : gt(position, after),
+          ),
+        )
         .orderBy(asc(position))
         .limit(limit + 1);
       const shown = rows.slice(0, limit);

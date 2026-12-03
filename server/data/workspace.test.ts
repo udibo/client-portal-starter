@@ -43,7 +43,12 @@ async function walk(orderKey: string, limit: number): Promise<string[][]> {
   const pages: string[][] = [];
   let after: string | undefined;
   for (;;) {
-    const page = await workspace.page({ orderKey, limit, ...(after ? { after } : {}) });
+    const page = await workspace.page({
+      orderKey,
+      limit,
+      readable: "all",
+      ...(after ? { after } : {}),
+    });
     pages.push(page.documents.map((document) => document.id).filter((id) => ids.includes(id)));
     if (page.next === undefined) return pages;
     expect(page.next).toBe(positionOf(orderKey, page.documents.at(-1)?.id ?? ""));
@@ -73,14 +78,51 @@ describe("workspaceStore", () => {
   });
 
   it("names a next position only when more documents follow the page", async () => {
-    const everything = await workspace.page({ orderKey: ORDER_KEY, limit: 500 });
+    const everything = await workspace.page({ orderKey: ORDER_KEY, limit: 500, readable: "all" });
     expect(everything.next).toBeUndefined();
-    const exact = await workspace.page({ orderKey: ORDER_KEY, limit: everything.documents.length });
+    const exact = await workspace.page({
+      orderKey: ORDER_KEY,
+      limit: everything.documents.length,
+      readable: "all",
+    });
     expect(exact.documents).toEqual(everything.documents);
     expect(exact.next).toBeUndefined();
-    const one = await workspace.page({ orderKey: ORDER_KEY, limit: 1 });
+    const one = await workspace.page({ orderKey: ORDER_KEY, limit: 1, readable: "all" });
     expect(one.documents).toHaveLength(1);
     expect(one.next).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("pages only the documents named by id or by project, so a page is full while readable ones remain", async () => {
+    const readableIds = async (documentIds: string[], projectIds: string[]) =>
+      (
+        await workspace.page({
+          orderKey: ORDER_KEY,
+          limit: 500,
+          readable: { documentIds, projectIds },
+        })
+      ).documents
+        .map((document) => document.id)
+        .filter((id) => ids.includes(id));
+    expect(new Set(await readableIds([ids[0] ?? "", ids[1] ?? "", "nowhere"], []))).toEqual(
+      new Set([ids[0], ids[1]]),
+    );
+    expect(new Set(await readableIds([], [project]))).toEqual(new Set(ids));
+    expect(await readableIds([], ["nowhere"])).toEqual([]);
+    const first = await workspace.page({
+      orderKey: ORDER_KEY,
+      limit: 2,
+      readable: { documentIds: [ids[2] ?? ""], projectIds: [project] },
+    });
+    expect(first.documents).toHaveLength(2);
+    using select = vi.spyOn(db, "select");
+    expect(
+      await workspace.page({
+        orderKey: ORDER_KEY,
+        limit: 2,
+        readable: { documentIds: [], projectIds: [] },
+      }),
+    ).toEqual({ documents: [] });
+    expect(select).not.toHaveBeenCalled();
   });
 
   it("finds a document by id and nothing for an unknown or malformed one", async () => {

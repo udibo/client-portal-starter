@@ -8,13 +8,15 @@
  * about one document or one project, and a grant on a resource never rides a
  * credential, so each decision is asked of the tenant live:
  *
- * - `GET /documents` asks one question per level of the hierarchy, not one
- *   per row: for each hundred of the page's candidate documents, one batched
- *   question over their ids and one over their own projects' ids, at most four
- *   in flight. It reports how many requests it made. The candidates come from
- *   this app's own data a page at a time, so a page holds what the caller may
- *   read and can come back short or empty with more to follow; its
- *   `nextCursor` is sealed because it can stop at a hidden document.
+ * - `GET /documents` first asks which documents and which projects the caller
+ *   may read, one lookup per level of the hierarchy, and pages only the
+ *   documents whose own id or whose project's id came back, so every page is
+ *   full while readable documents remain. Then, for each hundred documents on
+ *   the page, it asks one batched question over their ids and one over their
+ *   projects' ids, at most four in flight, to say which level admitted the
+ *   caller and whether they may revise or share. It reports how many requests
+ *   it made of each kind. Its `nextCursor` is sealed all the same, because the
+ *   order is secret.
  * - `GET` and `PATCH /documents/:documentId` ask about the document and its
  *   project and accept either answer. Neither level implies the other in the
  *   tenant, and this app is the only place their relationship is recorded.
@@ -36,11 +38,17 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 
-import type { Document, WorkspaceStore } from "./data/workspace.ts";
+import type { Document, Readable, WorkspaceStore } from "./data/workspace.ts";
 import type { ListingCursors } from "./listing-cursor.ts";
 import type { Auth, ProtectedEnv, TenantUser } from "./oauth2.ts";
 import { CANDIDATES_PER_QUESTION, TenantApiError, TenantCheckRefusedError } from "./tenant-api.ts";
-import type { BatchedAnswers, CandidateSet, PermissionAnswers, TenantApi } from "./tenant-api.ts";
+import type {
+  BatchedAnswers,
+  CandidateSet,
+  Lookup,
+  PermissionAnswers,
+  TenantApi,
+} from "./tenant-api.ts";
 
 /** What {@linkcode createApi} needs. */
 export interface ApiDependencies {
@@ -87,9 +95,8 @@ function pageSize(requested: string | undefined): number | null {
 }
 
 /**
- * Per hundred candidate documents, one question about them and one about
- * their own projects. Asking about the whole page's projects at once would
- * make the count depend on how many projects the hidden documents belong to.
+ * Per hundred documents on the page, one question about them and one about
+ * their own projects, so the count follows the page's size alone.
  */
 function questionsFor(candidates: Document[]): CandidateSet[] {
   const sets: CandidateSet[] = [];
@@ -101,6 +108,11 @@ function questionsFor(candidates: Document[]): CandidateSet[] {
     );
   }
   return sets;
+}
+
+function readableFrom(onDocuments: Lookup, onProjects: Lookup): Readable {
+  if (onDocuments.tenantWide || onProjects.tenantWide) return "all";
+  return { documentIds: onDocuments.ids, projectIds: onProjects.ids };
 }
 
 function merged(parts: BatchedAnswers[]): BatchedAnswers {
@@ -189,7 +201,16 @@ export function createApi(deps: ApiDependencies): Hono<ProtectedEnv> {
       return invalidRequest(c, "That cursor is not from this listing. Start again without it.");
     }
 
-    const page = await workspace.page({ orderKey: await cursors.orderKey, after, limit });
+    const [readOnDocuments, readOnProjects] = await Promise.all([
+      tenant.lookup(authorization(c), DOCUMENT_TYPE, READ),
+      tenant.lookup(authorization(c), PROJECT_TYPE, READ),
+    ]);
+    const page = await workspace.page({
+      orderKey: await cursors.orderKey,
+      after,
+      limit,
+      readable: readableFrom(readOnDocuments, readOnProjects),
+    });
     const candidates = page.documents;
     const questions = questionsFor(candidates);
     const [names, answered] = await Promise.all([
@@ -220,7 +241,9 @@ export function createApi(deps: ApiDependencies): Hono<ProtectedEnv> {
         canShare: holds(decision, SHARE),
       })),
       levelsAsked: [DOCUMENT_TYPE, PROJECT_TYPE],
+      lookupsAsked: readOnDocuments.questions + readOnProjects.questions,
       questionsAsked: onDocuments.questions + onProjects.questions,
+      listedBy: "POST /api/check/lookup",
       decidedBy: "POST /api/check/batch",
       nextCursor: page.next === undefined ? null : await cursors.seal(person(c).id, page.next),
     });

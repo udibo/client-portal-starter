@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   CANDIDATES_PER_QUESTION,
+  IDS_PER_LOOKUP,
   QUESTIONS_IN_FLIGHT,
   TenantApiError,
   TenantCheckRefusedError,
@@ -225,4 +226,73 @@ describe("createTenantApi", () => {
       }
     },
   );
+});
+
+describe("lookup", () => {
+  function stubLookups(pages: unknown[]) {
+    const asked: unknown[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      asked.push({
+        url: input instanceof Request ? input.url : input.toString(),
+        authorization: new Headers(init?.headers).get("authorization"),
+        body: JSON.parse(typeof init?.body === "string" ? init.body : "{}"),
+      });
+      const page = pages[asked.length - 1];
+      return page instanceof Response ? page : Response.json(page);
+    });
+    return asked;
+  }
+
+  it("follows the tenant's cursor to the last page and collects every id", async () => {
+    const asked = stubLookups([
+      { tenantWide: false, ids: ["a", "b"], nextCursor: "after-b" },
+      { tenantWide: false, ids: ["c"], nextCursor: null },
+    ]);
+    expect(
+      await createTenantApi(ISSUER).lookup("Bearer person", "document", "documents:read"),
+    ).toEqual({ tenantWide: false, ids: ["a", "b", "c"], questions: 2 });
+    const question = {
+      permission: "documents:read",
+      resource: { type: "document" },
+      limit: IDS_PER_LOOKUP,
+    };
+    expect(asked).toEqual([
+      {
+        url: `${ISSUER}/api/check/lookup`,
+        authorization: "Bearer person",
+        body: question,
+      },
+      {
+        url: `${ISSUER}/api/check/lookup`,
+        authorization: "Bearer person",
+        body: { ...question, cursor: "after-b" },
+      },
+    ]);
+  });
+
+  it("stops at a tenant-wide answer, which already admits every id", async () => {
+    const asked = stubLookups([{ tenantWide: true, ids: ["a"], nextCursor: "after-a" }]);
+    expect(
+      await createTenantApi(ISSUER).lookup("Bearer person", "project", "documents:read"),
+    ).toEqual({ tenantWide: true, ids: [], questions: 1 });
+    expect(asked).toHaveLength(1);
+  });
+
+  it("admits only a tenant-wide answer of true and only string ids", async () => {
+    stubLookups([{ tenantWide: "true", ids: ["a", 7, null, "b"], nextCursor: 3 }]);
+    expect(
+      await createTenantApi(ISSUER).lookup("Bearer person", "document", "documents:read"),
+    ).toEqual({ tenantWide: false, ids: ["a", "b"], questions: 1 });
+  });
+
+  it("throws the refusal a 429 carries, and a gateway error for any other status", async () => {
+    stubLookups([new Response(null, { status: 429, headers: { "retry-after": "30" } })]);
+    await expect(
+      createTenantApi(ISSUER).lookup("Bearer person", "document", "documents:read"),
+    ).rejects.toMatchObject({ name: "TenantCheckRefusedError", retryAfter: "30" });
+    stubLookups([new Response(null, { status: 503 })]);
+    await expect(
+      createTenantApi(ISSUER).lookup("Bearer person", "document", "documents:read"),
+    ).rejects.toThrow(new TenantApiError("POST /api/check/lookup", 503));
+  });
 });
