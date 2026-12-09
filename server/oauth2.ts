@@ -42,13 +42,13 @@ export interface TenantClient {
 
 /** The Hono variables a protected route reads its caller from. */
 export interface ProtectedEnv {
-  Variables: HonoResourceServerVariables<TenantClient, TenantUser>;
+  Variables: HonoResourceServerVariables<{ client: TenantClient; user: TenantUser }>;
 }
 
 /** The authentication pieces {@linkcode createAuth} builds. */
 export interface Auth {
   bff: HonoBff;
-  resourceServer: HonoResourceServer<TenantClient, TenantUser>;
+  resourceServer: HonoResourceServer<{ client: TenantClient; user: TenantUser }>;
 }
 
 // At your tenant's limits (500 permissions of 120 characters, 500 tenant-wide roles of 100) an introspection answer reaches about 165 KB.
@@ -76,7 +76,7 @@ function string(claim: unknown): string | undefined {
  * page with a notice.
  */
 export function createAuth(config: Config, db: Database): Auth {
-  const tokenReader = new IntrospectionTokenReader<TenantClient, TenantUser>({
+  const tokenReader = new IntrospectionTokenReader<{ client: TenantClient; user: TenantUser }>({
     introspectionEndpoint: `${config.issuer}/api/oauth2/introspect`,
     clientId: config.clientId,
     clientSecret: config.clientSecret,
@@ -94,7 +94,7 @@ export function createAuth(config: Config, db: Database): Auth {
         : undefined,
   });
 
-  const resourceServer = new HonoResourceServer<TenantClient, TenantUser>({
+  const resourceServer = new HonoResourceServer<{ client: TenantClient; user: TenantUser }>({
     resolve: () => ({ services: { tokenService: tokenReader } }),
     realm: REALM,
   });
