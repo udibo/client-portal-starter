@@ -6,6 +6,8 @@ Each document has its own read and edit access, decided by your tenant one
 document at a time. Connect your tenant, then replace the sample workspace with
 your own data.
 
+[Set up your tenant](#set-up-your-tenant) · [Run locally](#run-it) · [Make it yours](#make-it-yours) · [Walkthrough](https://www.udibo.com/docs/identity/client-portal-template)
+
 ## What you get
 
 - **Sign-in on your tenant's hosted pages.** Sign-up, passwords, two-factor and
@@ -58,8 +60,9 @@ does not itself authorize writing a grant.
 ## What you need
 
 - Node.js 26 and pnpm.
-- A Postgres database. The official `postgres` container image runs one
-  locally; `.env.example` points at `postgres:postgres@localhost:5432`.
+- A Postgres database. With Postgres running locally, use
+  `createdb -h localhost -U postgres client_portal` once or point `DATABASE_URL`
+  at an existing empty database. The example uses `postgres:postgres@localhost:5432`.
 - A Udibo Identity tenant. [udibo.com](https://www.udibo.com) shows how to get
   one.
 
@@ -147,7 +150,15 @@ sign in.
 
 ```bash
 pnpm install --frozen-lockfile
-cp .env.example .env    # then fill it in
+pnpm env:init
+```
+
+`pnpm env:init` creates `.env` from `.env.example` and leaves an existing
+file untouched. It generates a fresh
+`SESSION_SECRET` for this app. Check `DATABASE_URL` and fill in the tenant
+settings below before starting the server. Keep `.env` out of Git.
+
+```bash
 pnpm db:migrate
 pnpm db:seed            # optional: the sample workspace the grants above name
 pnpm dev                # http://localhost:8009
@@ -239,9 +250,16 @@ formatter check and the type checker.
 
 ## Make it yours
 
-- `app/brand.ts` holds the product name, tagline and support address;
-  `app/components/logo.tsx` and `public/favicon.svg` the mark; `app/app.css` the
-  colours.
+- Change the name, headline, tagline and support address in `app/brand.ts`.
+  Swap the mark in `app/components/logo.tsx` and `public/favicon.svg`.
+- Edit `--accent` and `--accent-ink` in both colour schemes in `app/app.css`.
+  Tailwind uses them for links, buttons and focus rings. Check contrast in
+  both modes. Restyle shared controls in `app/components/ui.tsx`.
+- Start with `app/routes/home.tsx` for the landing page. Replace its
+  `Illustration` or remove it and its import. If you change the artwork,
+  update the decorative SVG check in `app/routes/workspace.test.tsx`.
+  The signed-in layout lives in
+  `app/routes/workspace.tsx`.
 - `server/db/schema.ts` holds the tables. Replace `projects` and `documents`
   with yours, keep an id of your choosing on every row an access question
   names, and run `pnpm db:generate` for a migration. drizzle-kit writes a
@@ -256,10 +274,6 @@ formatter check and the type checker.
 - `pnpm-workspace.yaml` refuses any dependency version published less than
   three days ago, `@udibo/oauth2` included: when you raise a version, pick a
   release at least that old, then commit the updated `pnpm-lock.yaml`.
-  On `@udibo/oauth2` 0.15.0, a browser's own call to `/api` with the session
-  cookie answers `500` under `pnpm dev`; 0.15.1 and later fix it, so take one
-  once the gate allows. The built server is unaffected either way
-  (`server/index.ts` sets `overrideGlobalObjects`).
 - Delete `LICENSE`, or replace it with your own if you plan to open-source
   your project. This starter is MIT-0, so you owe Udibo no attribution, and a
   private project needs no license file: without one, your code stays all

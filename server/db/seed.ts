@@ -46,7 +46,10 @@ export async function seedDatabase(db: Database): Promise<void> {
 
 /** Writes the sample workspace for the command and releases its connection pool on every exit. */
 export async function runSeed(url: string | undefined): Promise<void> {
-  if (!url) throw new Error("DATABASE_URL is not set. Copy .env.example to .env (README.md).");
+  if (!url)
+    throw new Error(
+      "DATABASE_URL is not set. Run pnpm env:init if .env is missing, then set DATABASE_URL in .env (README.md).",
+    );
   const db = connect(url);
   try {
     await seedDatabase(db);
