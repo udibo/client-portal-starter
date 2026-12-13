@@ -45,7 +45,7 @@ export default function Projects({ loaderData }: Route.ComponentProps): ReactNod
             <li key={project.id}>
               <Link
                 to={`/projects/${encodeURIComponent(project.id)}`}
-                className="flex h-full flex-col gap-2 rounded-md border border-border bg-surface p-6 hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                className="flex h-full flex-col gap-2 rounded-xl border border-border bg-surface p-5 shadow-xs hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:p-6"
               >
                 <h2 className="text-xl font-semibold break-words">{project.name}</h2>
                 <p className="text-ink-muted">

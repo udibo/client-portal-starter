@@ -68,7 +68,9 @@ export default function Workspace({ loaderData }: Route.ComponentProps): ReactNo
           <nav aria-label="Primary">
             <NavLink
               to="/projects"
-              className={({ isActive }) => `${LINK} ${isActive ? "font-semibold" : ""}`}
+              className={({ isActive }) =>
+                `${LINK} ${isActive ? "bg-accent/10 font-semibold text-accent" : ""}`
+              }
             >
               Projects
             </NavLink>

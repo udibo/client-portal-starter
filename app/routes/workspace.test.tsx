@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { errorResponse, routeArgs } from "../../test/render.tsx";
 import { SIGNED_OUT, pageRequest, routeContext } from "../../test/route-context.ts";
-import { APP_NAME, SUPPORT_EMAIL } from "../brand.ts";
+import { APP_NAME, HEADLINE, TAGLINE, SUPPORT_EMAIL } from "../brand.ts";
 import Home, { SIGN_IN_FAILED, loader as homeLoader } from "./home.tsx";
 import Workspace, { ErrorBoundary, loader } from "./workspace.tsx";
 
@@ -209,15 +209,18 @@ describe("home", () => {
     const failed = homeLoader(routeArgs(pageRequest("/?sign-in=failed"), context));
     expect(failed).toEqual({ notice: SIGN_IN_FAILED });
     renderAt("/", () => <Home {...({ loaderData: failed } as unknown as HomeProps)} />);
-    expect(
-      screen.getByRole("heading", { level: 1, name: "Your project workspace" }),
-    ).toBeInTheDocument();
     expect(screen.getByText(APP_NAME, { exact: true })).toBeVisible();
-    const contact = screen.getByRole("link", { name: `Email ${SUPPORT_EMAIL}` });
-    expect(contact).toHaveAttribute("href", `mailto:${SUPPORT_EMAIL}`);
-    expect(contact.parentElement?.textContent).toBe(
-      `Need access to ${APP_NAME}? Email ${SUPPORT_EMAIL}`,
+    expect(screen.getByRole("link", { name: SUPPORT_EMAIL })).toHaveAttribute(
+      "href",
+      `mailto:${SUPPORT_EMAIL}`,
     );
+    const heading = screen.getByRole("heading", { level: 1, name: HEADLINE });
+    expect(heading).toBeVisible();
+    expect(heading).toHaveAccessibleName(/\S/);
+    expect(heading).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("main").querySelector('svg[aria-hidden="true"]')).toBeVisible();
+    expect(screen.getByRole("contentinfo")).toHaveTextContent(`Need help? ${SUPPORT_EMAIL}`);
+    expect(screen.getByText(TAGLINE)).toBeVisible();
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/auth/login");
     expect(screen.getByText(SIGN_IN_FAILED)).toBeInTheDocument();
   });
