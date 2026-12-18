@@ -278,4 +278,3 @@ formatter check and the type checker.
   your project. This starter is MIT-0, so you owe Udibo no attribution, and a
   private project needs no license file: without one, your code stays all
   rights reserved.
-
