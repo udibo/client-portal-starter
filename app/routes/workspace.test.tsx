@@ -30,6 +30,20 @@ describe("workspace loader", () => {
       ended: false,
       name: "Ada Lovelace",
       accountUrl: "https://tenant.example/security",
+      supportSession: false,
+    });
+  });
+
+  it("says when someone from support is signed in as the person", () => {
+    const { context } = routeContext(() => ({ status: 200 }), {
+      session: {
+        isAuthenticated: true,
+        user: { sub: "u1", name: "Ada Lovelace" },
+        actor: { sub: "operator-1" },
+      },
+    });
+    expect(loader(routeArgs(pageRequest("/projects"), context))).toMatchObject({
+      supportSession: true,
     });
   });
 
@@ -96,6 +110,24 @@ describe("Workspace shell", () => {
       ...screen.getByRole("link", { name: "Account" }).classList,
     ]);
   });
+  it("tells someone from support whose account they are signed in to", () => {
+    renderAt("/projects", () => (
+      <Workspace
+        {...({
+          loaderData: {
+            ended: false,
+            name: "Ada Lovelace",
+            accountUrl: "https://t.example/security",
+            supportSession: true,
+          },
+        } as unknown as WorkspaceProps)}
+      />
+    ));
+    expect(
+      screen.getByText(/Support session: you are signed in as Ada Lovelace, with their permission/),
+    ).toBeVisible();
+  });
+
   it("shows the person's name, the primary navigation, their account and sign-out", async () => {
     renderAt("/projects", () => (
       <Workspace
@@ -109,6 +141,7 @@ describe("Workspace shell", () => {
       />
     ));
     screen.getByRole("heading", { name: "The page" });
+    expect(screen.queryByText(/Support session/)).not.toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Primary" })).toHaveTextContent("Projects");
     const account = screen.getByRole("navigation", { name: "Account" });
     expect(account).toHaveTextContent("Ada Lovelace");
