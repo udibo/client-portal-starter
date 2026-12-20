@@ -4,7 +4,7 @@ import { NavLink, Outlet, useLocation } from "react-router";
 import { SUPPORT_EMAIL, pageTitle } from "../brand.ts";
 import { LoadError } from "../components/load-error.tsx";
 import { Logo } from "../components/logo.tsx";
-import { PendingIndicator } from "../components/ui.tsx";
+import { Notice, PendingIndicator } from "../components/ui.tsx";
 import { requestContext } from "../context.ts";
 import { signInRedirect } from "../lib/api.server.ts";
 import type { Route } from "./+types/workspace";
@@ -14,6 +14,8 @@ export interface WorkspaceData {
   ended: false;
   name: string;
   accountUrl: string;
+  /** Whether someone from support is signed in as the person, rather than the person. */
+  supportSession: boolean;
 }
 
 export function meta(): Route.MetaDescriptors {
@@ -32,7 +34,12 @@ export function loader({ context, request }: Route.LoaderArgs): WorkspaceData | 
     if (sessionEnded) return { ended: true };
     throw signInRedirect(request);
   }
-  return { ended: false, name: session.user.name ?? "Your account", accountUrl };
+  return {
+    ended: false,
+    name: session.user.name ?? "Your account",
+    accountUrl,
+    supportSession: session.actor !== undefined,
+  };
 }
 
 function SessionEnded(): ReactNode {
@@ -88,6 +95,12 @@ export default function Workspace({ loaderData }: Route.ComponentProps): ReactNo
       </header>
       <main id="main" className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-6 py-8">
         <PendingIndicator />
+        {loaderData.supportSession ? (
+          <Notice>
+            Support session: you are signed in as {loaderData.name}, with their permission. It ends
+            when your support session does.
+          </Notice>
+        ) : null}
         <Outlet />
       </main>
       <footer className="border-t border-border px-6 py-5 text-sm text-ink-muted">

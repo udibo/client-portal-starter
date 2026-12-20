@@ -27,6 +27,11 @@ import { receiveUnreadBody } from "./unread-body.ts";
 export interface PageSession {
   isAuthenticated: boolean;
   user: { sub: string; name?: string } | null;
+  /**
+   * Who is acting for the person, when this is a support session: the token's
+   * RFC 8693 `act` claim. Absent for the person's own sign-in.
+   */
+  actor?: { sub: string };
 }
 
 /** The server app and what the page layer needs from it. */
@@ -56,10 +61,18 @@ export function pageSessionOf(session: SessionState): PageSession {
   if (!session.isAuthenticated || !user || typeof user.sub !== "string") {
     return { isAuthenticated: false, user: null };
   }
+  const actor = actorOf(user.act);
   return {
     isAuthenticated: true,
     user: { sub: user.sub, ...(typeof user.name === "string" ? { name: user.name } : {}) },
+    ...(actor ? { actor } : {}),
   };
+}
+
+function actorOf(act: unknown): { sub: string } | undefined {
+  if (typeof act !== "object" || act === null) return undefined;
+  const sub = (act as { sub?: unknown }).sub;
+  return typeof sub === "string" && sub !== "" ? { sub } : undefined;
 }
 
 /**
