@@ -57,7 +57,7 @@ your own data.
 
 Not here yet: sharing. The portal asks your tenant who may read and edit, and
 writes no grant itself, so it has no Share action. Someone gets access in your
-tenant's dashboard (**Access control → Resources**), or through your own backend
+tenant's dashboard (**Access → Resources**), or through your own backend
 calling `POST /api/resource-grants` with an application credential (below).
 `GET /api/documents` reports `canShare`, from `documents:share`, so you can
 decide whom to offer that option once you build it; the permission is yours and
@@ -69,33 +69,33 @@ does not itself authorize writing a grant.
 - A Postgres database. With Postgres running locally, use
   `createdb -h localhost -U postgres client_portal` once or point `DATABASE_URL`
   at an existing empty database. The example uses `postgres:postgres@localhost:5432`.
-- A Udibo Identity tenant. [udibo.com](https://www.udibo.com) shows how to get
-  one.
+- A Udibo Identity tenant. [Create an account](https://www.udibo.com/create-account),
+  then create a tenant from the dashboard.
 
 ## Set up your tenant
 
 In your tenant's dashboard (`/identity/{tenantId}`):
 
-1. **Developers → Applications → Create application**: first-party,
+1. **Build → Applications → Create application**: first-party,
    confidential, grants `authorization_code` and `refresh_token`, opaque access
    tokens, redirect URI `{APP_ORIGIN}/auth/callback` (locally,
    `http://localhost:8009/auth/callback` with environment `development`).
-   Under **Organization at sign-in**, choose **Use the session's
-   organization** (_One organization per client_ says why). Create a client
+   Under **Who signs in?**, choose **Anyone with an
+   account** (_One organization per client_ says why). Create a client
    secret and keep both values.
-2. **Access control → Permissions**: register `documents:read`,
+2. **Access → Permissions**: register `documents:read`,
    `documents:write` and `documents:share`.
-3. **Access control → Roles**: create three roles: `portal-viewer`
+3. **Access → Roles**: create three roles: `portal-viewer`
    (`documents:read`), `portal-editor` (read and write) and `portal-owner`
    (read, write and share). Assign none of them tenant-wide to a client: a
    tenant-wide assignment counts on every document. To place grants through the
    API, copy each role's id from its page; a grant names a role by id.
-4. **Access control → Resources**: register the resource types `document` and
+4. **Access → Resources**: register the resource types `document` and
    `project`. You never register single documents: a grant on
    `{ type, id }` creates the record on first use, and the `id` is whatever
    your own data calls it.
 
-Then place grants. In the dashboard, open **Access control → Resources**, pick
+Then place grants. In the dashboard, open **Access → Resources**, pick
 the type, enter the id under **Open a resource by id**, and use **Grant role**:
 it takes a person by email, username or id, or an organization by slug or id,
 plus which of its members hold the grant. With the sample workspace, try:
