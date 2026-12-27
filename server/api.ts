@@ -26,7 +26,7 @@
  *   permission, deciding whom the app offers the option; it is not the
  *   authority that writes a grant, which is administrative over the tenant.
  * - A document the caller cannot read answers `404` with the same body as an
- *   unknown id, so the answer does not reveal which ids exist. A refused
+ *   unknown id. Both paths ask the same two access questions. A refused
  *   revision is `403`, because a caller who can read it knows it exists.
  * - A credential with no person behind it is refused before any question is
  *   asked: the tenant would refuse it too, and arriving there would turn a
@@ -178,16 +178,17 @@ export function createApi(deps: ApiDependencies): Hono<ProtectedEnv> {
   const invalidRequest = (c: Context<ProtectedEnv>, detail: string): Response =>
     c.json({ error: "invalid_request", detail }, 400);
 
-  async function decide(c: Context<ProtectedEnv>, document: Document): Promise<DocumentDecision> {
+  async function readableDocument(c: Context<ProtectedEnv>, documentId: string) {
+    const document = await workspace.find(documentId);
+    // A miss still makes both tenant calls, including when the tenant refuses
+    // a check. Keep unrecognized path input local and discard any stand-in grant.
+    const { id, projectId } = document ?? { id: "missing-document", projectId: "missing-project" };
     const [onDocument, onProject] = await Promise.all([
-      tenant.check(authorization(c), { type: DOCUMENT_TYPE, id: document.id }, PORTAL_PERMISSIONS),
-      tenant.check(
-        authorization(c),
-        { type: PROJECT_TYPE, id: document.projectId },
-        PORTAL_PERMISSIONS,
-      ),
+      tenant.check(authorization(c), { type: DOCUMENT_TYPE, id }, PORTAL_PERMISSIONS),
+      tenant.check(authorization(c), { type: PROJECT_TYPE, id: projectId }, PORTAL_PERMISSIONS),
     ]);
-    return { onDocument, onProject };
+    const decision = { onDocument, onProject };
+    return document && holds(decision, READ) ? { document, decision } : undefined;
   }
 
   app.get("/documents", async (c) => {
@@ -206,7 +207,7 @@ export function createApi(deps: ApiDependencies): Hono<ProtectedEnv> {
       tenant.lookup(authorization(c), PROJECT_TYPE, READ),
     ]);
     const page = await workspace.page({
-      orderKey: await cursors.orderKey,
+      orderKey: cursors.orderKey,
       after,
       limit,
       readable: readableFrom(readOnDocuments, readOnProjects),
@@ -250,11 +251,9 @@ export function createApi(deps: ApiDependencies): Hono<ProtectedEnv> {
   });
 
   app.get("/documents/:documentId", async (c) => {
-    const document = await workspace.find(c.req.param("documentId"));
-    if (!document) return noSuchDocument(c);
-
-    const decision = await decide(c, document);
-    if (!holds(decision, READ)) return noSuchDocument(c);
+    const readable = await readableDocument(c, c.req.param("documentId"));
+    if (!readable) return noSuchDocument(c);
+    const { document, decision } = readable;
 
     const names = await workspace.projectNames([document.projectId]);
     return c.json({
@@ -274,11 +273,9 @@ export function createApi(deps: ApiDependencies): Hono<ProtectedEnv> {
   });
 
   app.patch("/documents/:documentId", async (c) => {
-    const document = await workspace.find(c.req.param("documentId"));
-    if (!document) return noSuchDocument(c);
-
-    const decision = await decide(c, document);
-    if (!holds(decision, READ)) return noSuchDocument(c);
+    const readable = await readableDocument(c, c.req.param("documentId"));
+    if (!readable) return noSuchDocument(c);
+    const { document, decision } = readable;
     if (!holds(decision, REVISE)) {
       return c.json(
         {
