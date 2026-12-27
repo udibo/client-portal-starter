@@ -6,6 +6,8 @@
  * @module
  */
 
+import { hkdfSync } from "node:crypto";
+
 import { base64urlDecode, base64urlEncode, deriveSealKey } from "@udibo/oauth2/crypto";
 
 const CURSOR_LABEL = "client-portal:listing-cursor:v1";
@@ -14,18 +16,6 @@ const NONCE_BYTES = 12;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-async function deriveOrderKey(secret: string): Promise<string> {
-  const base = await crypto.subtle.importKey("raw", encoder.encode(secret), "HKDF", false, [
-    "deriveBits",
-  ]);
-  const bits = await crypto.subtle.deriveBits(
-    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: encoder.encode(ORDER_LABEL) },
-    base,
-    256,
-  );
-  return Buffer.from(bits).toString("hex");
-}
 
 /**
  * The listing's secret order and its sealed cursors, both derived from
@@ -44,11 +34,13 @@ async function deriveOrderKey(secret: string): Promise<string> {
 export class ListingCursors {
   readonly #key: Promise<CryptoKey>;
   /** The hex key the workspace orders documents by; keep it on the server. */
-  readonly orderKey: Promise<string>;
+  readonly orderKey: string;
 
   constructor(secret: string) {
     this.#key = deriveSealKey(secret, CURSOR_LABEL);
-    this.orderKey = deriveOrderKey(secret);
+    this.orderKey = Buffer.from(
+      hkdfSync("sha256", secret, new Uint8Array(0), ORDER_LABEL, 32),
+    ).toString("hex");
   }
 
   /** A cursor for `subject` that resumes after the position `after`. */

@@ -16,11 +16,11 @@ function hkdfHex(secret: string, label: string): string {
 describe("ListingCursors", () => {
   const cursors = new ListingCursors(SECRET);
 
-  it("orders by a key derived from the secret under its own label", async () => {
-    const orderKey = await cursors.orderKey;
+  it("orders by a key derived from the secret under its own label", () => {
+    const orderKey = cursors.orderKey;
     expect(orderKey).toMatch(/^[0-9a-f]{64}$/);
     expect(orderKey).toBe(hkdfHex(SECRET, "client-portal:listing-order:v1"));
-    expect(await new ListingCursors(`${SECRET}-rotated`).orderKey).not.toBe(orderKey);
+    expect(new ListingCursors(`${SECRET}-rotated`).orderKey).not.toBe(orderKey);
   });
 
   it("opens a cursor for the person it was sealed for, at the position it holds", async () => {

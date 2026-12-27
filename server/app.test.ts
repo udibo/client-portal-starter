@@ -362,6 +362,63 @@ describe("createServerApp", () => {
     }
   });
 
+  it.each(["GET", "PATCH"])(
+    "asks both access questions before either document 404 on %s",
+    async (method) => {
+      const questions: unknown[] = [];
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        if (url.pathname === "/api/oauth2/introspect") return Response.json(PERSON);
+        expect(url.href).toBe(`${ISSUER}/api/check`);
+        const { resource } = JSON.parse(await new Response(init?.body).text()) as {
+          resource: { type: string; id: string };
+        };
+        questions.push(resource);
+        // Even a grant covering both stand-ins must never authorize a missing document.
+        const granted = resource.id.startsWith("missing-");
+        return Response.json({
+          results: { "documents:read": granted, "documents:write": granted },
+        });
+      });
+      const { app } = server();
+      const init = {
+        method,
+        headers: personHeaders,
+        ...(method === "PATCH" && { body: JSON.stringify({ body: "Revision" }) }),
+      };
+
+      const hidden = await app.request(`${ORIGIN}/api/documents/apollo-brief`, init);
+      const missing = await app.request(`${ORIGIN}/api/documents/unknown`, init);
+      expect(hidden.status).toBe(404);
+      expect([missing.status, await missing.json()]).toEqual([hidden.status, await hidden.json()]);
+      expect(questions).toEqual([
+        { type: "document", id: "apollo-brief" },
+        { type: "project", id: "apollo" },
+        { type: "document", id: "missing-document" },
+        { type: "project", id: "missing-project" },
+      ]);
+    },
+  );
+
+  it.each([429, 503])(
+    "treats both document lookups alike when the tenant answers %i",
+    async (status) => {
+      const asked = stubTenant(PERSON, () => new Response(null, { status }));
+      const { app } = server();
+      const read = async (id: string) => {
+        const response = await app.request(`${ORIGIN}/api/documents/${id}`, {
+          headers: personHeaders,
+        });
+        return { status: response.status, body: await response.json() };
+      };
+
+      const hidden = await read("apollo-brief");
+      expect(hidden.status).toBe(status === 429 ? 429 : 502);
+      expect(await read("unknown")).toEqual(hidden);
+      expect(asked).toHaveLength(4);
+    },
+  );
+
   it("explains a read-only revision and treats an absent document identically for reads and edits", async () => {
     grantAccess({ "document/apollo-brief": ["documents:read", "documents:share"] });
     const { app } = server();
